@@ -8,7 +8,8 @@
     "build": "tsc && node -e \"require('fs').copyFileSync('src/db.js', 'dist/db.js')\"",
     "start": "node dist/server.js",
     "db:init": "tsx src/scripts/init-db.ts",
-    "admin:create": "tsx src/scripts/create-admin.ts"
+    "admin:create": "node src/create-admin.js",
+    "admin:promote-boss": "node src/promote-boss.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.850.0",

@@ -1,33 +1,192 @@
 import { Router } from "express";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomInt, createHmac, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { query } from "../db.js";
 import { env } from "../lib/env.js";
-import { requireAdmin, type AdminRequest } from "../middleware/auth.js";
+import { sendLoginCode } from "../lib/sms.js";
+import { requireAdmin, requireBoss, type AdminRequest } from "../middleware/auth.js";
 import { getPrivateFileUrl } from "../lib/storage.js";
 
 export const adminRouter = Router();
+
+const phoneSchema = z.string().trim().min(10).max(20);
+function normalizePhone(value: string) {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length === 11) return `+55${digits}`;
+  if (digits.length === 13 && digits.startsWith("55")) return `+${digits}`;
+  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
+  throw new Error("Informe o telefone com DDD e código do país. Exemplo: +5583999999999.");
+}
+function hashCode(challengeId: string, code: string) {
+  return createHmac("sha256", env.JWT_SECRET).update(`${challengeId}:${code}`).digest("hex");
+}
+async function issuePhoneCode(admin: { id: string; phone: string }, challengeId: string) {
+  const recent = await query(`
+    SELECT COUNT(*)::int AS total FROM admin_phone_verifications
+    WHERE "adminId"=$1 AND "createdAt">NOW()-INTERVAL '10 minutes'
+  `, [admin.id]);
+  if (recent.rows[0].total >= 3) {
+    throw new Error("Limite de códigos atingido. Aguarde 10 minutos antes de tentar novamente.");
+  }
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  await query(`INSERT INTO admin_phone_verifications (id,"adminId","codeHash","expiresAt",attempts,"consumedAt","createdAt")
+    VALUES ($1,$2,$3,NOW()+INTERVAL '5 minutes',0,NULL,NOW())
+    ON CONFLICT (id) DO UPDATE SET "codeHash"=EXCLUDED."codeHash",
+      "expiresAt"=EXCLUDED."expiresAt",attempts=0,"consumedAt"=NULL,"createdAt"=NOW()`,
+    [challengeId, admin.id, hashCode(challengeId, code)]);
+  await sendLoginCode(admin.phone, code);
+}
+function isBoss(req: AdminRequest) { return req.admin?.role === "BOSS"; }
+function requestScope(req: AdminRequest) {
+  return isBoss(req) ? "" : `r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
+}
 
 adminRouter.post("/login", async (req, res, next) => {
   try {
     const input = z.object({ email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
     if (!input.success) return res.status(400).json({ message: "Informe e-mail e senha válidos." });
-    const result = await query(`SELECT id,email,name,active,"passwordHash" FROM admins WHERE email=$1 LIMIT 1`, [input.data.email.toLowerCase()]);
+    const result = await query(`
+      SELECT id,email,name,active,"passwordHash",phone,role
+      FROM admins WHERE email=$1 LIMIT 1
+    `, [input.data.email.toLowerCase()]);
     const admin = result.rows[0];
     if (!admin || !admin.active || !(await bcrypt.compare(input.data.password, admin.passwordHash))) {
       return res.status(401).json({ message: "E-mail ou senha incorretos." });
     }
-    const token = jwt.sign({ email: admin.email }, env.JWT_SECRET, { subject: admin.id, expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] });
-    res.json({ token, admin: { id: admin.id, name: admin.name, email: admin.email } });
+    if (!admin.phone) return res.status(403).json({ message: "Esta conta ainda não possui telefone cadastrado. Solicite ao usuário-chefe a atualização do cadastro." });
+
+    const challengeId = randomUUID();
+    try {
+      await issuePhoneCode({ id: admin.id, phone: admin.phone }, challengeId);
+    } catch (error: any) {
+      if (error.message?.startsWith("Limite de códigos")) return res.status(429).json({ message: error.message });
+      throw error;
+    }
+    res.json({
+      requiresPhoneVerification: true,
+      challengeId,
+      maskedPhone: `${admin.phone.slice(0, 4)}••••${admin.phone.slice(-4)}`,
+      message: "Enviamos um código de verificação para o telefone cadastrado."
+    });
   } catch (e) { next(e); }
+});
+
+adminRouter.post("/login/verify-phone", async (req, res, next) => {
+  try {
+    const input = z.object({ challengeId: z.string().uuid(), code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Informe o código de seis dígitos." });
+
+    const result = await query(`
+      SELECT v.id,v."codeHash",v.attempts,v."expiresAt",v."consumedAt",
+        a.id AS "adminId",a.email,a.name,a.role,a."tokenVersion",a.active,a.phone,a."mustChangePassword"
+      FROM admin_phone_verifications v
+      JOIN admins a ON a.id=v."adminId"
+      WHERE v.id=$1 LIMIT 1
+    `, [input.data.challengeId]);
+    const row = result.rows[0];
+    if (!row || !row.active || row.consumedAt || new Date(row.expiresAt).getTime() < Date.now()) {
+      return res.status(400).json({ message: "Código expirado ou inválido. Faça login novamente." });
+    }
+    if (row.attempts >= 5) return res.status(429).json({ message: "Limite de tentativas excedido. Faça login novamente." });
+
+    const expected = Buffer.from(row.codeHash, "hex");
+    const actual = Buffer.from(hashCode(input.data.challengeId, input.data.code), "hex");
+    const valid = expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (!valid) {
+      await query(`UPDATE admin_phone_verifications SET attempts=attempts+1 WHERE id=$1`, [input.data.challengeId]);
+      return res.status(401).json({ message: "Código incorreto. Confira o SMS e tente novamente." });
+    }
+
+    await query(`UPDATE admin_phone_verifications SET "consumedAt"=NOW() WHERE id=$1`, [input.data.challengeId]);
+    await query(`UPDATE admins SET "phoneVerifiedAt"=COALESCE("phoneVerifiedAt",NOW()),"updatedAt"=NOW() WHERE id=$1`, [row.adminId]);
+
+    const sessionId = randomUUID();
+    const expiresAt = new Date(Date.now() + env.JWT_SESSION_HOURS * 60 * 60 * 1000);
+    await query(`
+      INSERT INTO admin_sessions (id,"adminId","tokenVersion","expiresAt")
+      VALUES ($1,$2,$3,$4)
+    `, [sessionId, row.adminId, row.tokenVersion, expiresAt]);
+
+    const token = jwt.sign({
+      email: row.email, role: row.role, sid: sessionId, ver: row.tokenVersion
+    }, env.JWT_SECRET, {
+      subject: row.adminId,
+      expiresIn: `${env.JWT_SESSION_HOURS}h`
+    });
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGIN',$3)`,
+      [randomUUID(), row.adminId, sessionId]);
+
+    res.json({
+      token,
+      admin: {
+        id: row.adminId, name: row.name, email: row.email, role: row.role,
+        mustChangePassword: row.mustChangePassword ?? false
+      }
+    });
+  } catch (e) { next(e); }
+});
+
+adminRouter.post("/login/resend-code", async (req, res, next) => {
+  try {
+    const input = z.object({ challengeId: z.string().uuid() }).safeParse(req.body);
+    if (!input.success) return res.status(400).json({ message: "Solicitação inválida." });
+    const result = await query(`
+      SELECT v."adminId",a.phone,a.active
+      FROM admin_phone_verifications v JOIN admins a ON a.id=v."adminId"
+      WHERE v.id=$1 AND v."consumedAt" IS NULL AND v."expiresAt">NOW()
+    `, [input.data.challengeId]);
+    const row = result.rows[0];
+    if (!row || !row.active) return res.status(400).json({ message: "Solicitação expirada. Faça login novamente." });
+    await issuePhoneCode({ id: row.adminId, phone: row.phone }, input.data.challengeId);
+    res.json({ message: "Um novo código foi enviado." });
+  } catch (e: any) {
+    if (e.message?.startsWith("Limite de códigos")) return res.status(429).json({ message: e.message });
+    next(e);
+  }
 });
 
 adminRouter.use(requireAdmin);
 
-adminRouter.get("/dashboard", async (_req, res, next) => {
+adminRouter.get("/me", async (req: AdminRequest, res, next) => {
   try {
+    const result = await query(`SELECT id,name,email,phone,role,"mustChangePassword" FROM admins WHERE id=$1`, [req.admin!.id]);
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
+});
+
+adminRouter.post("/logout", async (req: AdminRequest, res, next) => {
+  try {
+    await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE id=$1`, [req.admin!.sessionId]);
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGOUT',$3)`,
+      [randomUUID(), req.admin!.id, req.admin!.sessionId]);
+    res.json({ message: "Sessão encerrada." });
+  } catch (e) { next(e); }
+});
+
+adminRouter.patch("/me/password", async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({
+      currentPassword: z.string().min(8),
+      newPassword: z.string().min(12).max(100)
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "A nova senha deve ter pelo menos 12 caracteres." });
+    const result = await query(`SELECT "passwordHash" FROM admins WHERE id=$1`, [req.admin!.id]);
+    if (!result.rows[0] || !(await bcrypt.compare(parsed.data.currentPassword, result.rows[0].passwordHash))) {
+      return res.status(401).json({ message: "Senha atual incorreta." });
+    }
+    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
+    await query(`UPDATE admins SET "passwordHash"=$1,"mustChangePassword"=FALSE,"tokenVersion"="tokenVersion"+1,"updatedAt"=NOW() WHERE id=$2`,
+      [passwordHash, req.admin!.id]);
+    await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.admin!.id]);
+    res.json({ message: "Senha alterada. Entre novamente com a nova senha." });
+  } catch (e) { next(e); }
+});
+
+adminRouter.get("/dashboard", async (req: AdminRequest, res, next) => {
+  try {
+    const scope = isBoss(req) ? "" : `WHERE "receivedAt" >= NOW() - INTERVAL '168 hours'`;
     const result = await query(`
       SELECT COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE status='RECEIVED')::int AS received,
@@ -35,21 +194,37 @@ adminRouter.get("/dashboard", async (_req, res, next) => {
         COUNT(*) FILTER (WHERE status='IN_REVIEW')::int AS "inReview",
         COUNT(*) FILTER (WHERE status='CONTACTED')::int AS contacted,
         COUNT(*) FILTER (WHERE status='COMPLETED')::int AS completed
-      FROM customer_requests`);
-    const docs = await query(`SELECT COUNT(*)::int AS documents FROM customer_documents`);
-    res.json({ ...result.rows[0], documents: docs.rows[0].documents });
+      FROM customer_requests ${scope}`);
+    const docsScope = isBoss(req) ? "" : `WHERE r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
+    const docs = await query(`
+      SELECT COUNT(d.id)::int AS documents
+      FROM customer_documents d JOIN customer_requests r ON r.id=d."requestId"
+      ${docsScope}`);
+    res.json({ ...result.rows[0], documents: docs.rows[0].documents, role: req.admin!.role,
+      scope: isBoss(req) ? "ALL" : "LAST_168_HOURS" });
   } catch (e) { next(e); }
 });
 
-adminRouter.get("/requests", async (req, res, next) => {
+adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
   try {
-    const q = String(req.query.q || "").trim();
+    const q = String(req.query.q || "").trim().slice(0, 100);
     const status = String(req.query.status || "");
+    const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit || "25"), 10) || 25));
+    const offset = (page - 1) * limit;
     const values: unknown[] = [];
     const conditions: string[] = [];
+    if (!isBoss(req)) conditions.push(`r."receivedAt" >= NOW() - INTERVAL '168 hours'`);
     if (q) { values.push(`%${q}%`); conditions.push(`(r."fullName" ILIKE $${values.length} OR r.phone ILIKE $${values.length})`); }
-    if (status) { values.push(status); conditions.push(`r.status=$${values.length}`); }
+    if (status) {
+      if (!["RECEIVED","DOCUMENTS_PENDING","IN_REVIEW","CONTACTED","COMPLETED","REJECTED"].includes(status)) {
+        return res.status(400).json({ message: "Filtro de status inválido." });
+      }
+      values.push(status); conditions.push(`r.status=$${values.length}`);
+    }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const countResult = await query(`SELECT COUNT(*)::int AS total FROM customer_requests r ${where}`, values);
+    const listValues = [...values, limit, offset];
     const result = await query(`
       SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",
         COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
@@ -57,16 +232,19 @@ adminRouter.get("/requests", async (req, res, next) => {
       LEFT JOIN customer_documents d ON d."requestId"=r.id
       LEFT JOIN document_types t ON t.id=d."documentTypeId"
       ${where}
-      GROUP BY r.id ORDER BY r."receivedAt" DESC LIMIT 100`, values);
-    res.json(result.rows);
+      GROUP BY r.id ORDER BY r."receivedAt" DESC
+      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, listValues);
+    res.json({ items: result.rows, total: countResult.rows[0].total, page, limit,
+      pages: Math.ceil(countResult.rows[0].total / limit) });
   } catch (e) { next(e); }
 });
 
-adminRouter.get("/requests/:id", async (req, res, next) => {
+adminRouter.get("/requests/:id", async (req: AdminRequest, res, next) => {
   try {
-    const requestResult = await query(`SELECT * FROM customer_requests WHERE id=$1`, [req.params.id]);
+    const scopeCondition = isBoss(req) ? "" : `AND "receivedAt" >= NOW() - INTERVAL '168 hours'`;
+    const requestResult = await query(`SELECT * FROM customer_requests WHERE id=$1 ${scopeCondition}`, [req.params.id]);
     const item = requestResult.rows[0];
-    if (!item) return res.status(404).json({ message: "Solicitação não encontrada." });
+    if (!item) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
     const docsResult = await query(`
       SELECT d.id,d."originalName",d.status,d."uploadedAt",d."fileKey",t.name
       FROM customer_documents d JOIN document_types t ON t.id=d."documentTypeId"
@@ -76,6 +254,12 @@ adminRouter.get("/requests/:id", async (req, res, next) => {
       uploadedAt: d.uploadedAt, viewUrl: await getPrivateFileUrl(d.fileKey)
     })));
     const { fileKey, ...safeItem } = item;
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'REQUEST_VIEWED',$3)`,
+      [randomUUID(), req.admin!.id, req.params.id]);
+    if (docs.length) {
+      await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'DOCUMENT_LINKS_ISSUED',$3)`,
+        [randomUUID(), req.admin!.id, req.params.id]);
+    }
     res.json({ ...safeItem, documents: docs });
   } catch (e) { next(e); }
 });
@@ -87,25 +271,93 @@ adminRouter.patch("/requests/:id/status", async (req: AdminRequest, res, next) =
       notes: z.string().max(2000).optional()
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Status inválido." });
+    const scopeCondition = isBoss(req) ? "" : `AND "receivedAt" >= NOW() - INTERVAL '168 hours'`;
     const updated = await query(
-      `UPDATE customer_requests SET status=$1,notes=COALESCE($2,notes),"updatedAt"=NOW() WHERE id=$3 RETURNING id,status,notes`,
+      `UPDATE customer_requests SET status=$1,notes=COALESCE($2,notes),"updatedAt"=NOW()
+       WHERE id=$3 ${scopeCondition} RETURNING id,status,notes`,
       [parsed.data.status, parsed.data.notes ?? null, req.params.id]
     );
-    if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada." });
+    if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
     await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
       [randomUUID(), req.admin!.id, `STATUS_${parsed.data.status}`, req.params.id]);
     res.json(updated.rows[0]);
   } catch (e) { next(e); }
 });
 
-adminRouter.get("/document-types", async (_req, res, next) => {
+// Gestão de usuários administrativos: exclusiva do usuário-chefe.
+adminRouter.get("/users", requireBoss, async (_req, res, next) => {
+  try {
+    const result = await query(`
+      SELECT a.id,a.name,a.email,a.phone,a.role,a.active,a."phoneVerifiedAt",
+        a."mustChangePassword",a."createdAt",creator.name AS "createdByName"
+      FROM admins a LEFT JOIN admins creator ON creator.id=a."createdBy"
+      ORDER BY a."createdAt" DESC
+    `);
+    res.json(result.rows);
+  } catch (e) { next(e); }
+});
+
+adminRouter.post("/users", requireBoss, async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(255),
+      phone: phoneSchema,
+      password: z.string().min(12).max(100)
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Informe nome, e-mail, telefone e senha inicial (mínimo 12 caracteres)." });
+    let phone: string;
+    try { phone = normalizePhone(parsed.data.phone); }
+    catch (e: any) { return res.status(400).json({ message: e.message }); }
+
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    const id = randomUUID();
+    const result = await query(`
+      INSERT INTO admins (id,email,"passwordHash",name,phone,role,active,"createdBy","mustChangePassword")
+      VALUES ($1,$2,$3,$4,$5,'STAFF',TRUE,$6,TRUE)
+      RETURNING id,name,email,phone,role,active,"mustChangePassword","createdAt"
+    `, [id, parsed.data.email.toLowerCase(), passwordHash, parsed.data.name, phone, req.admin!.id]);
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'ADMIN_CREATED',$3)`,
+      [randomUUID(), req.admin!.id, id]);
+    res.status(201).json(result.rows[0]);
+  } catch (e: any) {
+    if (e.code === "23505") return res.status(409).json({ message: "Já existe uma conta com esse e-mail ou telefone." });
+    next(e);
+  }
+});
+
+adminRouter.patch("/users/:id/active", requireBoss, async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({ active: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Informe se a conta deve ficar ativa." });
+    if (req.params.id === req.admin!.id && !parsed.data.active) {
+      return res.status(400).json({ message: "O usuário-chefe não pode desativar a própria conta." });
+    }
+    const result = await query(`
+      UPDATE admins SET active=$1,
+        "tokenVersion"=CASE WHEN $1=FALSE THEN "tokenVersion"+1 ELSE "tokenVersion" END,
+        "updatedAt"=NOW()
+      WHERE id=$2 AND role='STAFF'
+      RETURNING id,name,email,phone,role,active
+    `, [parsed.data.active, req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ message: "Usuário não encontrado ou não pode ser alterado por esta operação." });
+    if (!parsed.data.active) {
+      await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.params.id]);
+    }
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
+      [randomUUID(), req.admin!.id, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", req.params.id]);
+    res.json(result.rows[0]);
+  } catch (e) { next(e); }
+});
+
+adminRouter.get("/document-types", requireBoss, async (_req, res, next) => {
   try {
     const result = await query(`SELECT id,name,description,required,active,"sortOrder" FROM document_types ORDER BY "sortOrder" ASC`);
     res.json(result.rows);
   } catch (e) { next(e); }
 });
 
-adminRouter.post("/document-types", async (req, res, next) => {
+adminRouter.post("/document-types", requireBoss, async (req, res, next) => {
   try {
     const parsed = z.object({ name: z.string().trim().min(2).max(80), description: z.string().max(250).optional(), required: z.boolean().default(true) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Confira os dados do documento." });
@@ -117,7 +369,7 @@ adminRouter.post("/document-types", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-adminRouter.patch("/document-types/:id", async (req, res, next) => {
+adminRouter.patch("/document-types/:id", requireBoss, async (req, res, next) => {
   try {
     const parsed = z.object({ name: z.string().trim().min(2).max(80).optional(), description: z.string().max(250).optional(), required: z.boolean().optional(), active: z.boolean().optional() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Dados inválidos." });

@@ -1,24 +1,31 @@
 import { Router } from "express";
-import multer from "multer";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { query, pool } from "../db.js";
-import { savePrivateFile } from "../lib/storage.js";
+import { createPrivateUploadUrl, privateFileExists } from "../lib/storage.js";
 import { env } from "../lib/env.js";
 
 export const publicRouter = Router();
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: env.MAX_FILE_SIZE_MB * 1024 * 1024, files: 8 },
-  fileFilter: (_req, file, cb) => {
-  const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 
-  if (allowed.includes(file.mimetype)) {
-    cb(null, true);
-  } else {
-    cb(new Error("Formato não permitido. Envie JPG, PNG, WEBP ou PDF."));
-  }
-  }
+function normalizeCustomerPhone(value: string) {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length === 10 || digits.length === 11) return `+55${digits}`;
+  if (digits.length === 12 || digits.length === 13) return `+${digits}`;
+  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
+  throw new Error("Informe um telefone válido com DDD.");
+}
+
+const prepareSchema = z.object({
+  fullName: z.string().trim().min(3).max(120),
+  phone: z.string().trim().min(10).max(20),
+  privacyAccepted: z.literal(true),
+  privacyVersion: z.string().max(30).optional(),
+  documents: z.array(z.object({
+    documentTypeId: z.string().min(1).max(100),
+    originalName: z.string().trim().min(1).max(180),
+    mimeType: z.enum(["image/jpeg", "image/png", "image/webp", "application/pdf"]),
+    sizeBytes: z.number().int().positive()
+  })).min(1).max(8)
 });
 
 publicRouter.get("/document-types", async (_req, res, next) => {
@@ -28,68 +35,126 @@ publicRouter.get("/document-types", async (_req, res, next) => {
   } catch (e) { next(e); }
 });
 
-const submitSchema = z.object({
-  fullName: z.string().trim().min(3).max(120),
-  phone: z.string().trim().min(10).max(20),
-  privacyAccepted: z.coerce.boolean().refine(Boolean, "É necessário aceitar o aviso de privacidade."),
-  privacyVersion: z.string().max(30).optional()
-});
-
-publicRouter.post("/requests", upload.array("documents", 8), async (req, res, next) => {
-  const client = await pool.connect();
-  const storedKeys: string[] = [];
+// Cria uma sessão temporária e URLs assinadas. Os arquivos vão direto do navegador para o R2.
+publicRouter.post("/uploads/prepare", async (req, res, next) => {
   try {
-    const parsed = submitSchema.safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ message: "Confira nome, telefone e consentimento.", errors: parsed.error.flatten() });
+    const parsed = prepareSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Confira os dados e os documentos selecionados.", errors: parsed.error.flatten() });
 
-    const files = (req.files as Express.Multer.File[]) || [];
-    if (!files.length) return res.status(400).json({ message: "Anexe os documentos solicitados." });
-
-    let documentMeta: Array<{ fieldName: string; documentTypeId: string }>;
-    try { documentMeta = JSON.parse(String(req.body.documentMeta || "[]")); }
-    catch { return res.status(400).json({ message: "A identificação dos documentos é inválida." }); }
+    const maxBytes = env.MAX_FILE_SIZE_MB * 1024 * 1024;
+    if (parsed.data.documents.some(d => d.sizeBytes > maxBytes)) {
+      return res.status(413).json({ message: `Cada documento pode ter no máximo ${env.MAX_FILE_SIZE_MB} MB.` });
+    }
+    const typeIds = parsed.data.documents.map(d => d.documentTypeId);
+    if (new Set(typeIds).size !== typeIds.length) {
+      return res.status(400).json({ message: "Envie apenas um arquivo por tipo de documento." });
+    }
 
     const activeTypes = await query(`SELECT id,required FROM document_types WHERE active=TRUE`);
-    const typeIds = new Set(activeTypes.rows.map(t => t.id));
-    if (documentMeta.length !== files.length || documentMeta.some(m => !typeIds.has(m.documentTypeId))) {
-      return res.status(400).json({ message: "A identificação dos documentos é inválida." });
+    const activeIds = new Set(activeTypes.rows.map(t => t.id));
+    if (parsed.data.documents.some(d => !activeIds.has(d.documentTypeId))) {
+      return res.status(400).json({ message: "Um dos tipos de documento não está mais disponível." });
     }
-    const uploadedTypes = new Set(documentMeta.map(m => m.documentTypeId));
-    if (activeTypes.rows.some(t => t.required && !uploadedTypes.has(t.id))) {
+    const providedIds = new Set(typeIds);
+    if (activeTypes.rows.some(t => t.required && !providedIds.has(t.id))) {
       return res.status(400).json({ message: "Envie todos os documentos obrigatórios." });
     }
 
-    const requestId = randomUUID();
-    const due = new Date(Date.now() + 48 * 60 * 60 * 1000);
-    const docs = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      const key = `requests/${requestId}/${randomUUID()}`;
-      await savePrivateFile(key, file.buffer, file.mimetype);
-      storedKeys.push(key);
-      docs.push({ id: randomUUID(), typeId: documentMeta[i].documentTypeId, key, file });
-    }
+    let phone: string;
+    try { phone = normalizeCustomerPhone(parsed.data.phone); }
+    catch (e: any) { return res.status(400).json({ message: e.message }); }
 
+    const requestId = randomUUID();
+    const docs = parsed.data.documents.map(document => ({
+      id: randomUUID(),
+      typeId: document.documentTypeId,
+      key: `requests/${requestId}/${randomUUID()}`,
+      originalName: document.originalName.replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 180),
+      mimeType: document.mimeType,
+      sizeBytes: document.sizeBytes
+    }));
+    const sessionId = randomUUID();
+    const payload = {
+      requestId,
+      fullName: parsed.data.fullName,
+      phone,
+      privacyAccepted: true,
+      privacyVersion: parsed.data.privacyVersion || "v1",
+      documents: docs
+    };
+
+    await query(`INSERT INTO customer_upload_sessions (id,payload,"expiresAt") VALUES ($1,$2::jsonb,NOW()+($3::text || ' minutes')::interval)`,
+      [sessionId, JSON.stringify(payload), env.UPLOAD_SESSION_MINUTES]);
+
+    const uploads = await Promise.all(docs.map(async doc => ({
+      documentId: doc.id,
+      documentTypeId: doc.typeId,
+      originalName: doc.originalName,
+      mimeType: doc.mimeType,
+      sizeBytes: doc.sizeBytes,
+      uploadUrl: await createPrivateUploadUrl(doc.key, doc.mimeType)
+    })));
+
+    res.status(201).json({
+      uploadSessionId: sessionId,
+      expiresInMinutes: env.UPLOAD_SESSION_MINUTES,
+      uploads
+    });
+  } catch (e) { next(e); }
+});
+
+// Confirma que todos os objetos chegaram ao R2 antes de gravar a solicitação definitiva.
+publicRouter.post("/requests/complete", async (req, res, next) => {
+  const input = z.object({ uploadSessionId: z.string().uuid() }).safeParse(req.body);
+  if (!input.success) return res.status(400).json({ message: "Sessão de envio inválida." });
+
+  const client = await pool.connect();
+  try {
+    const sessionResult = await client.query(`
+      SELECT payload FROM customer_upload_sessions
+      WHERE id=$1 AND "expiresAt">NOW() FOR UPDATE
+    `, [input.data.uploadSessionId]);
+    const session = sessionResult.rows[0];
+    if (!session) return res.status(400).json({ message: "A sessão de envio expirou. Reinicie o envio dos documentos." });
+
+    const payload = session.payload as {
+      requestId: string; fullName: string; phone: string; privacyAccepted: boolean;
+      privacyVersion: string; documents: Array<{ id: string; typeId: string; key: string; originalName: string; mimeType: string; sizeBytes: number }>
+    };
+
+    const objects = await Promise.all(payload.documents.map(async doc => ({
+      doc, stored: await privateFileExists(doc.key)
+    })));
+    const missing = objects.find(({ doc, stored }) =>
+      !stored.exists || stored.size !== doc.sizeBytes || stored.mimeType !== doc.mimeType
+    );
+    if (missing) return res.status(409).json({ message: `O arquivo "${missing.doc.originalName}" não foi recebido corretamente. Tente enviá-lo novamente.` });
+
+    const due = new Date(Date.now() + 48 * 60 * 60 * 1000);
     await client.query("BEGIN");
     await client.query(
       `INSERT INTO customer_requests (id,"fullName",phone,"privacyAccepted","privacyVersion","contactDueAt")
        VALUES ($1,$2,$3,TRUE,$4,$5)`,
-      [requestId, parsed.data.fullName, parsed.data.phone, parsed.data.privacyVersion || "v1", due]
+      [payload.requestId, payload.fullName, payload.phone, payload.privacyVersion, due]
     );
-    for (const doc of docs) {
+    for (const doc of payload.documents) {
       await client.query(
         `INSERT INTO customer_documents (id,"requestId","documentTypeId","fileKey","originalName","mimeType","sizeBytes")
          VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [doc.id, requestId, doc.typeId, doc.key, doc.file.originalname.slice(0,180), doc.file.mimetype, doc.file.size]
+        [doc.id, payload.requestId, doc.typeId, doc.key, doc.originalName, doc.mimeType, doc.sizeBytes]
       );
     }
+    await client.query(`DELETE FROM customer_upload_sessions WHERE id=$1`, [input.data.uploadSessionId]);
     await client.query("COMMIT");
+
     res.status(201).json({
       message: "Documentação recebida. A empresa entrará em contato em até 48 horas.",
-      request: { id: requestId, receivedAt: new Date(), contactDueAt: due, status: "RECEIVED" }
+      request: { id: payload.requestId, receivedAt: new Date(), contactDueAt: due, status: "RECEIVED" }
     });
   } catch (e) {
     try { await client.query("ROLLBACK"); } catch {}
     next(e);
-  } finally { client.release(); }
+  } finally {
+    client.release();
+  }
 });

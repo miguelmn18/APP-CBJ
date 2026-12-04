@@ -72,22 +72,58 @@ export default function Simulation() {
     if (missing.length) return setError(`Faltam documentos: ${missing.map(m => m.name).join(", ")}.`);
     setLoading(true);
     try {
-      const form = new FormData();
-      form.append("fullName", name);
-      form.append("phone", phone);
-      form.append("privacyAccepted", "true");
-      form.append("privacyVersion", import.meta.env.VITE_PRIVACY_VERSION || "v1");
-      const meta: Array<{ fieldName: string; documentTypeId: string }> = [];
-      Object.values(picked).forEach((item, index) => {
-        const fieldName = `document_${index}`;
-        form.append("documents", item.file, item.file.name);
-        meta.push({ fieldName, documentTypeId: item.type.id });
+      const selectedFiles = Object.values(picked);
+      const prepared = await api<{
+        uploadSessionId: string;
+        expiresInMinutes: number;
+        uploads: Array<{
+          documentTypeId: string;
+          originalName: string;
+          mimeType: string;
+          sizeBytes: number;
+          uploadUrl: string;
+        }>;
+      }>("/public/uploads/prepare", {
+        method: "POST",
+        body: JSON.stringify({
+          fullName: name,
+          phone,
+          privacyAccepted: true,
+          privacyVersion: import.meta.env.VITE_PRIVACY_VERSION || "v1",
+          documents: selectedFiles.map(item => ({
+            documentTypeId: item.type.id,
+            originalName: item.file.name,
+            mimeType: item.file.type,
+            sizeBytes: item.file.size
+          }))
+        })
       });
-      form.append("documentMeta", JSON.stringify(meta));
-      await api("/public/requests", { method: "POST", body: form });
+
+      // O arquivo é enviado diretamente ao R2; o backend não mantém 50 uploads em memória.
+      const uploadsByType = new Map(prepared.uploads.map(upload => [upload.documentTypeId, upload]));
+      const uploadResults = await Promise.allSettled(selectedFiles.map(async item => {
+        const upload = uploadsByType.get(item.type.id);
+        if (!upload) throw new Error(`Não foi possível preparar o envio de ${item.type.name}.`);
+        const response = await fetch(upload.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": upload.mimeType },
+          body: item.file
+        });
+        if (!response.ok) throw new Error(`Falha ao enviar ${item.type.name}. Confira sua conexão e tente novamente.`);
+      }));
+      const failedUpload = uploadResults.find(result => result.status === "rejected");
+      if (failedUpload?.status === "rejected") throw failedUpload.reason;
+
+      await api("/public/requests/complete", {
+        method: "POST",
+        body: JSON.stringify({ uploadSessionId: prepared.uploadSessionId })
+      });
       setDone(true);
-    } catch (e: any) { setError(e.message); }
-    finally { setLoading(false); }
+    } catch (e: any) {
+      setError(e.message || "Não foi possível concluir o envio. Tente novamente.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   if (done) return <main className="flow-shell"><section className="success-card">
@@ -134,7 +170,7 @@ export default function Simulation() {
       <div className="review-card"><div><UserRound/><span><small>Nome</small><b>{name}</b></span></div><div><span className="review-spacer"/><span><small>Telefone</small><b>{phone}</b></span></div></div>
       <div className="review-card">{Object.values(picked).map(item => <div key={item.type.id}><FileText/><span><small>Documento</small><b>{item.type.name}</b></span><Check className="review-check"/></div>)}</div>
       <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e a equipe terá até 48 horas para entrar em contato.</div>
-      <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos..." : "Enviar documentação"} <ArrowIcon/></button>
+      <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos ao ambiente seguro..." : "Enviar documentação"} <ArrowIcon/></button>
     </section>}
     {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}>Fechar</button></div>}
     <footer className="flow-footer">Seus dados são tratados conforme o aviso de privacidade.</footer>

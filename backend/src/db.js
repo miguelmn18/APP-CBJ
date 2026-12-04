@@ -7,13 +7,20 @@ if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL não configurada. Adicione a variável do PostgreSQL do Railway.");
 }
 
+const configuredPoolMax = Number(process.env.DB_POOL_MAX || 10);
+if (!Number.isInteger(configuredPoolMax) || configuredPoolMax < 2 || configuredPoolMax > 30) {
+  throw new Error("DB_POOL_MAX deve ser um número inteiro entre 2 e 30.");
+}
+
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } :
+       process.env.DATABASE_SSL === "false" ? undefined :
        (process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : undefined),
-  max: Number(process.env.DB_POOL_MAX || 10),
+  max: configuredPoolMax,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 15_000
+  connectionTimeoutMillis: 15_000,
+  keepAlive: true
 });
 
 pool.on("error", (err) => console.error("Erro inesperado no pool PostgreSQL:", err));
@@ -24,6 +31,8 @@ export async function initDb() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    // Serializa o bootstrap quando mais de uma réplica iniciar ao mesmo tempo.
+    await client.query("SELECT pg_advisory_xact_lock(834729103)");
     await client.query(`
       CREATE TABLE IF NOT EXISTS admins (
         id TEXT PRIMARY KEY,
@@ -34,6 +43,14 @@ export async function initDb() {
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      -- Migração aditiva: preserva as contas administrativas existentes.
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS role VARCHAR(10) NOT NULL DEFAULT 'STAFF';
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS phone VARCHAR(20);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "phoneVerifiedAt" TIMESTAMPTZ;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "createdBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "mustChangePassword" BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER NOT NULL DEFAULT 0;
 
       CREATE TABLE IF NOT EXISTS customer_requests (
         id TEXT PRIMARY KEY,
@@ -82,10 +99,42 @@ export async function initDb() {
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS admin_phone_verifications (
+        id TEXT PRIMARY KEY,
+        "adminId" TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        "codeHash" TEXT NOT NULL,
+        "expiresAt" TIMESTAMPTZ NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        "consumedAt" TIMESTAMPTZ,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS admin_sessions (
+        id TEXT PRIMARY KEY,
+        "adminId" TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+        "tokenVersion" INTEGER NOT NULL,
+        "expiresAt" TIMESTAMPTZ NOT NULL,
+        "revokedAt" TIMESTAMPTZ,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        "lastSeenAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS customer_upload_sessions (
+        id TEXT PRIMARY KEY,
+        payload JSONB NOT NULL,
+        "expiresAt" TIMESTAMPTZ NOT NULL,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
       CREATE INDEX IF NOT EXISTS idx_customer_requests_phone ON customer_requests(phone);
+      CREATE INDEX IF NOT EXISTS idx_customer_requests_received ON customer_requests("receivedAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_customer_requests_status_received ON customer_requests(status, "receivedAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_customer_documents_request ON customer_documents("requestId");
       CREATE INDEX IF NOT EXISTS idx_admin_audit_admin_created ON admin_audit_logs("adminId", "createdAt" DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone_unique ON admins(phone) WHERE phone IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_active ON admin_sessions("adminId", "expiresAt") WHERE "revokedAt" IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
+      CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");
     `);
 
     const initialTypes = [
@@ -103,8 +152,13 @@ export async function initDb() {
       );
     }
 
+    // Remove desafios expirados e sessões antigas sem alterar solicitações/documentos.
+    await client.query(`DELETE FROM admin_phone_verifications WHERE "expiresAt" < NOW() - INTERVAL '1 day'`);
+    await client.query(`DELETE FROM customer_upload_sessions WHERE "expiresAt" < NOW() - INTERVAL '1 day'`);
+    await client.query(`DELETE FROM admin_sessions WHERE "expiresAt" < NOW() - INTERVAL '30 days' OR "revokedAt" < NOW() - INTERVAL '30 days'`);
+
     await client.query("COMMIT");
-    console.log("Banco PostgreSQL verificado e estrutura inicializada.");
+    console.log("Banco PostgreSQL verificado e migrações administrativas inicializadas.");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

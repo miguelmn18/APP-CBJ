@@ -1,0 +1,2269 @@
+--- a/README.md
++++ b/README.md
+@@ -1,91 +1,267 @@
+-# Consórcio App — primeira versão (Railway + db.js)
+-
+-Aplicação mobile-first para captação de interessados e recebimento seguro de documentos.
++# Consórcio App — versão com usuários administrativos, OTP e upload direto ao R2
++
++Aplicação mobile-first para captação de interessados e recebimento privado de documentos.
+ 
+ ## Stack
+-- Frontend: React + TypeScript + Vite + Capacitor (Android/iOS)
++
++- Frontend: React + TypeScript + Vite + Capacitor
+ - Backend: Node.js + Express + TypeScript
+-- Banco: PostgreSQL no Railway, com inicialização automática por `backend/src/db.js`
+-- Arquivos: armazenamento privado compatível com S3 (Cloudflare R2 recomendado)
+-- Autenticação administrativa: JWT
+-
+-## Inicialização automática do banco
+-Ao iniciar a API (`npm start` ou `npm run dev`), o backend chama `initDb()` antes de abrir a porta HTTP. O `db.js` cria, de forma idempotente (`CREATE TABLE IF NOT EXISTS`), as tabelas, chaves estrangeiras e índices e insere os quatro tipos iniciais de documentos sem duplicá-los. Não é necessário executar Prisma, migrations ou criar tabelas manualmente.
+-
+-Tabelas criadas: `admins`, `customer_requests`, `document_types`, `customer_documents` e `admin_audit_logs`.
+-
+-## 1. Railway
+-1. No projeto Railway, adicione um serviço PostgreSQL.
+-2. No serviço backend, configure `DATABASE_URL` como referência à variável `DATABASE_URL` do serviço PostgreSQL (Railway: Variables → Add Reference). Use a URL privada/interna quando os serviços estiverem no mesmo projeto.
+-3. Configure também:
+-   - `NODE_ENV=production`
+-   - `JWT_SECRET`: segredo aleatório forte com pelo menos 32 caracteres.
+-   - `CORS_ORIGIN`: domínio final da Vercel.
+-   - `MAX_FILE_SIZE_MB=12`
+-   - `S3_ENDPOINT`, `S3_REGION=auto`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` para armazenamento privado dos documentos.
+-4. Configure o serviço backend para usar a pasta `backend` como Root Directory (ou ajuste o comando de build/start para essa pasta, conforme a configuração do monorepo).
+-5. Build Command: `npm install && npm run build`
+-6. Start Command: `npm start`
+-
+-O backend inicializa as tabelas automaticamente em cada inicialização. A inicialização é idempotente, mas deve haver apenas uma instância executando o bootstrap simultaneamente durante o primeiro deploy.
+-
+-## 2. Desenvolvimento
+-Requer Node.js 20+.
+-
+-Na pasta `backend`, instale dependências:
+-```bash
+-npm install
+-```
+-Crie `.env` a partir de `.env.example` e configure `DATABASE_URL` apontando para um PostgreSQL acessível. Não use literalmente o texto `${{Postgres.DATABASE_URL}}` no `.env` local; essa é uma sintaxe de referência do Railway, não uma URL PostgreSQL.
+-```bash
+-npm run dev
+-```
+-API: `http://localhost:3333`; saúde: `http://localhost:3333/health`.
+-
+-Para executar o bootstrap manualmente:
+-```bash
+-npm run db:init
+-```
+-
+-Crie o primeiro administrador:
+-```bash
+-npm run admin:create
+-```
+-O comando inicializa/verifica as tabelas e solicita nome, e-mail e senha (mínimo 12 caracteres). Não exponha credenciais no terminal compartilhado.
+-
+-## 3. Vercel
+-- Root Directory: `frontend`
+-- Build Command: `npm run build`
+-- Output Directory: `dist`
+-- Variável `VITE_API_URL=https://SEU-BACKEND.up.railway.app/api`
+-
+-O `frontend/vercel.json` contém fallback SPA.
+-
+-## 4. Armazenamento privado
+-O bucket S3/R2 deve permanecer privado. A API gera URLs assinadas de curta duração para o administrador visualizar documentos. Não coloque documentos pessoais no frontend nem em bucket público.
+-
+-## 5. Aplicativo Android/iOS
+-No frontend:
++- Banco: PostgreSQL no Railway
++- Arquivos: Cloudflare R2 privado (API S3)
++- Autenticação: JWT com sessão persistida no PostgreSQL
++- Verificação administrativa: código SMS de uso único via Twilio
++
++## Perfis administrativos
++
++### BOSS — usuário-chefe
++- Consulta todas as solicitações, sem limite de data.
++- Consulta estatísticas do histórico completo.
++- Cria, ativa e bloqueia contas `STAFF`.
++- Gerencia os tipos de documentos.
++- Acessa detalhes e documentos de todos os clientes.
++
++### STAFF — operador
++- Consulta solicitações recebidas nas últimas 168 horas (janela móvel de sete dias).
++- Consulta detalhes e documentos somente das solicitações dentro dessa janela.
++- Atualiza o status das solicitações dentro da janela.
++- Não acessa a gestão de usuários nem a gestão de tipos de documentos.
++- Não consegue contornar a restrição alterando a URL ou chamando a API diretamente: a validação é feita no backend.
++
++O primeiro usuário-chefe deve ser criado pelo script inicial ou promovido por `npm run admin:promote-boss`. A migração não promove automaticamente os administradores antigos: eles passam a `STAFF` por segurança.
++
++## Migrações do banco
++
++O `backend/src/db.js` cria as novas tabelas e adiciona colunas com `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. A operação é aditiva e preserva as solicitações, documentos e contas existentes.
++
++Novos elementos:
++- `admins.role`, `admins.phone`, `admins.phoneVerifiedAt`, `admins.createdBy`, `admins.mustChangePassword`, `admins.tokenVersion`
++- `admin_phone_verifications`
++- `admin_sessions`
++- `customer_upload_sessions`
++- Índices de data, sessão, telefone e auditoria
++
++Ao iniciar a API, `initDb()` executa as migrações automaticamente. Faça backup do PostgreSQL antes do primeiro deploy em produção.
++
++## 1. Backend / Railway
++
++No serviço backend, configure as variáveis abaixo. Use referências do serviço PostgreSQL do mesmo projeto Railway para `DATABASE_URL`.
++
++```env
++NODE_ENV=production
++PORT=3333
++DATABASE_URL=${{Postgres.DATABASE_URL}}
++DATABASE_SSL=false
++DB_POOL_MAX=10
++JWT_SECRET=SEGREDO_ALEATORIO_COM_PELO_MENOS_32_CARACTERES
++JWT_SESSION_HOURS=8
++CORS_ORIGIN=https://SEU-FRONTEND.vercel.app
++MAX_FILE_SIZE_MB=12
++UPLOAD_SESSION_MINUTES=30
++```
++
++### Cloudflare R2
++
++```env
++S3_ENDPOINT=https://ACCOUNT_ID.r2.cloudflarestorage.com
++S3_REGION=auto
++S3_BUCKET=consorcio-documentos
++S3_ACCESS_KEY_ID=CHAVE_DE_ACESSO
++S3_SECRET_ACCESS_KEY=SEGREDO_DA_CHAVE
++S3_FORCE_PATH_STYLE=true
++```
++
++O bucket deve permanecer privado. Não habilite acesso público aos documentos.
++
++### SMS / Twilio
++
++Em produção, configure:
++
++```env
++TWILIO_ACCOUNT_SID=ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
++TWILIO_AUTH_TOKEN=SEU_TOKEN_TWILIO
++TWILIO_FROM_NUMBER=+15005550006
++```
++
++Use o número de remetente real fornecido pela sua conta Twilio, autorizado para SMS. O exemplo acima não é um número para produção.
++
++O código de verificação:
++- Tem seis dígitos.
++- Expira em cinco minutos.
++- Permite até cinco tentativas por desafio.
++- Limita a emissão a três códigos em dez minutos por conta.
++- É armazenado como hash, não em texto puro.
++
++Em desenvolvimento, se Twilio não estiver configurado, o código é exibido apenas no log do backend. Em produção, a API bloqueia o login se o SMS não estiver configurado.
++
++### Build e execução
++
+ ```bash
+ npm install
+ npm run build
+-npx cap sync
+-npx cap add android
+-npx cap add ios
+-```
+-`cap add ios` e a compilação/publicação iOS exigem macOS com Xcode. Configure `appId` e `appName` em `capacitor.config.ts`.
+-
+-## Fluxo previsto
+-1. Página inicial e explicação da simulação.
+-2. Coleta de nome, telefone e aceite do aviso de privacidade.
+-3. Upload dos documentos ativos/obrigatórios configurados no sistema.
+-4. Confirmação de recebimento e prazo operacional de até 48 horas.
+-5. Login administrativo, painel, consulta de solicitações, status e visualização protegida dos documentos.
+-6. Cadastro e edição de tipos de documentos pelo administrador.
+-
+-## Segurança e produção
+-- Use HTTPS e segredos fortes; nunca publique `.env`.
+-- Configure R2/S3 privado antes de aceitar documentos reais.
+-- Faça backup e teste restauração do PostgreSQL.
+-- Revise aviso de privacidade, base legal, retenção e acesso aos documentos conforme LGPD.
+-- O sistema é um starter técnico e precisa de testes funcionais e revisão de segurança antes de receber dados reais.
++npm start
++```
++
++Root Directory no Railway: `backend`.
++
++Para desenvolvimento:
++
++```bash
++npm install
++npm run dev
++```
++
++## 2. Criar ou promover o usuário-chefe
++
++### Instalação nova
++
++Configure temporariamente `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` e `ADMIN_PHONE` no ambiente do backend e execute:
++
++```bash
++npm run admin:create
++```
++
++O script cria o primeiro usuário `BOSS`. Remova as variáveis `ADMIN_PASSWORD` e demais dados temporários após a criação.
++
++### Projeto que já possui administrador
++
++Depois do deploy da migração, abra o shell do serviço backend e execute:
++
++```bash
++npm run admin:promote-boss
++```
++
++Informe o e-mail da conta existente e o telefone internacional (exemplo `+5583999999999`). O script:
++- Promove somente a conta informada para `BOSS`.
++- Define o telefone informado.
++- Invalida as sessões antigas dessa conta.
++- Não apaga nem altera solicitações ou documentos.
++
++Os demais administradores antigos permanecem como `STAFF`. O usuário-chefe cria novas contas pelo painel.
++
++## 3. Criar operadores pelo painel
++
++O usuário-chefe abre a seção **Usuários**, informa nome, e-mail, telefone e senha inicial com pelo menos 12 caracteres.
++
++O novo operador:
++1. Recebe suas credenciais pelo canal definido pela empresa.
++2. Entra com e-mail e senha.
++3. Recebe um código SMS no telefone cadastrado.
++4. Confirma o código para concluir o login.
++5. É obrigado a trocar a senha inicial.
++
++O telefone é marcado como verificado após a confirmação bem-sucedida do código.
++
++## 4. Upload direto para Cloudflare R2
++
++O fluxo de envio foi alterado para evitar que os arquivos sejam mantidos em memória pelo processo Node.js.
++
++1. O frontend chama `POST /api/public/uploads/prepare`.
++2. A API valida dados, documentos obrigatórios, tipos e tamanho e cria uma sessão temporária.
++3. A API retorna URLs pré-assinadas de curta duração.
++4. O navegador envia cada arquivo diretamente ao R2 usando `PUT`.
++5. O frontend chama `POST /api/public/requests/complete`.
++6. A API verifica no R2 a existência, o tamanho e o MIME type de cada objeto e só então grava a solicitação e os metadados no PostgreSQL.
++
++A sessão de upload expira em 30 minutos por padrão. Os arquivos aceitos são JPG, PNG, WEBP e PDF, com até 12 MB por arquivo por padrão.
++
++### CORS do bucket R2
++
++Configure uma política CORS no bucket para permitir que o domínio real da aplicação envie `PUT` ao R2. Exemplo (substitua as origens pelos domínios reais):
++
++```json
++[
++  {
++    "AllowedOrigins": [
++      "https://SEU-FRONTEND.vercel.app",
++      "http://localhost:5173"
++    ],
++    "AllowedMethods": ["PUT", "GET", "HEAD"],
++    "AllowedHeaders": ["Content-Type"],
++    "ExposeHeaders": ["ETag"],
++    "MaxAgeSeconds": 3600
++  }
++]
++```
++
++Não adicione `*` como origem em produção. O CORS não torna o bucket público; ele apenas controla quais origens de navegador podem fazer as operações permitidas.
++
++## 5. Frontend / Vercel
++
++Root Directory: `frontend`
++
++Build Command:
++
++```bash
++npm run build
++```
++
++Output Directory: `dist`
++
++Variáveis:
++
++```env
++VITE_API_URL=https://SEU-BACKEND.up.railway.app/api
++VITE_PRIVACY_VERSION=v1
++```
++
++O `frontend/vercel.json` mantém o fallback SPA.
++
++## 6. Dimensionamento inicial recomendado
++
++Para a meta de 1.000 clientes cadastrados, 10 operadores simultâneos e 50 uploads simultâneos:
++
++- Railway Pro como ponto de partida recomendado para produção.
++- API: uma réplica inicial, referência de 1 vCPU e 1 GB RAM.
++- PostgreSQL: uma instância inicial, referência de 1 vCPU, 1–2 GB RAM e volume de 10 GB.
++- Pool da API: `DB_POOL_MAX=10` com uma réplica.
++- R2: armazenamento Standard e bucket privado.
++- Uploads: navegador diretamente ao R2, sem transportar os arquivos pela API.
++- A segunda réplica da API deve ser habilitada após teste de carga; ao habilitá-la, reduza o pool por réplica e reavalie conexões totais do banco.
++
++Essas são configurações iniciais de planejamento, não garantias de capacidade. Confirme CPU, RAM, latência, conexões PostgreSQL e taxa de erros com teste de carga real.
++
++## 7. Backup e segurança
++
++- Faça backup do PostgreSQL antes da primeira migração.
++- Configure backups automáticos e mantenha cópia independente.
++- Teste a restauração, não apenas a criação do backup.
++- Mantenha bucket R2 privado.
++- Não coloque segredos no frontend ou no Git.
++- Configure Twilio antes de liberar login administrativo em produção.
++- Auditoria administrativa registra login, logout, abertura de solicitações, emissão de links de documentos, alterações de status e ações de gestão de usuários.
++- Revise LGPD, base legal, aviso de privacidade e prazo de retenção.
++- Teste a restrição de 168 horas com contas `BOSS` e `STAFF`.
++- Teste se um operador não consegue acessar uma solicitação antiga por URL direta.
++- Teste 50 uploads concorrentes com arquivos representativos antes de produção.
++
++## 8. Rotas novas e alteradas
++
++### Autenticação
++- `POST /api/admin/login` — e-mail e senha; inicia desafio SMS.
++- `POST /api/admin/login/verify-phone` — valida código e cria sessão.
++- `POST /api/admin/login/resend-code` — reenvia código.
++- `GET /api/admin/me` — perfil e papel atual.
++- `POST /api/admin/logout` — revoga a sessão atual.
++- `PATCH /api/admin/me/password` — altera senha e encerra sessões anteriores.
++
++### Gestão exclusiva do usuário-chefe
++- `GET /api/admin/users`
++- `POST /api/admin/users`
++- `PATCH /api/admin/users/:id/active`
++- `GET/POST /api/admin/document-types`
++- `PATCH /api/admin/document-types/:id`
++
++### Solicitações
++- `GET /api/admin/dashboard` — estatísticas de acordo com o papel.
++- `GET /api/admin/requests` — lista paginada, limite máximo de 50 por página.
++- `GET /api/admin/requests/:id` — detalhes e URLs assinadas.
++- `PATCH /api/admin/requests/:id/status` — atualização protegida pela janela de acesso.
++
++### Upload público
++- `GET /api/public/document-types`
++- `POST /api/public/uploads/prepare`
++- `POST /api/public/requests/complete`
++
++## 9. Arquivos de ambiente
++
++O arquivo `backend/.env.example` contém apenas nomes de variáveis e exemplos sem credenciais reais. Nunca envie nem publique `backend/.env` ou `frontend/.env`.
+--- a/backend/package.json
++++ b/backend/package.json
+@@ -8,7 +8,8 @@
+     "build": "tsc && node -e \"require('fs').copyFileSync('src/db.js', 'dist/db.js')\"",
+     "start": "node dist/server.js",
+     "db:init": "tsx src/scripts/init-db.ts",
+-    "admin:create": "node src/create-admin.js"
++    "admin:create": "node src/create-admin.js",
++    "admin:promote-boss": "node src/promote-boss.js"
+   },
+   "dependencies": {
+     "@aws-sdk/client-s3": "^3.850.0",
+@@ -37,4 +38,4 @@
+     "tsx": "^4.20.3",
+     "typescript": "^5.8.3"
+   }
+-}+}
+--- a/backend/src/create-admin.js
++++ b/backend/src/create-admin.js
+@@ -1,56 +1,50 @@
+-
+-import "dotenv/config";
+-import bcrypt from "bcryptjs";
+-import { randomUUID } from "node:crypto";
+-import { initDb, query, closeDb } from "./db.js";
+-
+-async function createAdmin() {
+-  try {
+-    await initDb();
+-
+-    const name = process.env.ADMIN_NAME?.trim();
+-    const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+-    const password = process.env.ADMIN_PASSWORD;
+-
+-    if (!name || !email || !password) {
+-      throw new Error(
+-        "Configure ADMIN_NAME, ADMIN_EMAIL e ADMIN_PASSWORD no arquivo .env."
+-      );
+-    }
+-
+-    if (password.length < 8) {
+-      throw new Error("A senha precisa ter pelo menos 8 caracteres.");
+-    }
+-
+-    const existing = await query(
+-      `SELECT id FROM admins WHERE email = $1 LIMIT 1`,
+-      [email]
+-    );
+-
+-    if (existing.rows.length > 0) {
+-      console.log("Já existe um administrador com esse e-mail.");
+-      return;
+-    }
+-
+-    const passwordHash = await bcrypt.hash(password, 12);
+-    const id = randomUUID();
+-
+-    await query(
+-      `INSERT INTO admins
+-        (id, email, "passwordHash", name, active)
+-       VALUES ($1, $2, $3, $4, TRUE)`,
+-      [id, email, passwordHash, name]
+-    );
+-
+-    console.log("Administrador cadastrado com sucesso!");
+-    console.log("E-mail:", email);
+-
+-  } catch (error) {
+-    console.error("Erro ao cadastrar administrador:", error);
+-    process.exitCode = 1;
+-  } finally {
+-    await closeDb();
+-  }
+-}
+-
+-createAdmin();
++import "dotenv/config";
++import bcrypt from "bcryptjs";
++import { randomUUID } from "node:crypto";
++import { initDb, query, closeDb } from "./db.js";
++
++function normalizePhone(value) {
++  const digits = value.replace(/\D/g, "");
++  if (digits.length === 11) return `+55${digits}`;
++  if (digits.length === 13 && digits.startsWith("55")) return `+${digits}`;
++  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
++  throw new Error("ADMIN_PHONE deve estar no formato +5583999999999.");
++}
++
++async function createAdmin() {
++  try {
++    await initDb();
++    const name = process.env.ADMIN_NAME?.trim();
++    const email = process.env.ADMIN_EMAIL?.trim().toLowerCase();
++    const password = process.env.ADMIN_PASSWORD;
++    const phoneInput = process.env.ADMIN_PHONE;
++
++    if (!name || !email || !password || !phoneInput) {
++      throw new Error("Configure ADMIN_NAME, ADMIN_EMAIL, ADMIN_PASSWORD e ADMIN_PHONE.");
++    }
++    if (password.length < 12) throw new Error("A senha precisa ter pelo menos 12 caracteres.");
++    const phone = normalizePhone(phoneInput);
++
++    const existing = await query(`SELECT id FROM admins WHERE email=$1 LIMIT 1`, [email]);
++    if (existing.rowCount) {
++      console.log("Já existe uma conta com esse e-mail. Para promovê-la, execute npm run admin:promote-boss.");
++      return;
++    }
++    const boss = await query(`SELECT id FROM admins WHERE role='BOSS' LIMIT 1`);
++    if (boss.rowCount) throw new Error("Já existe um usuário-chefe. Use o painel para criar operadores.");
++
++    const passwordHash = await bcrypt.hash(password, 12);
++    await query(`
++      INSERT INTO admins (id,email,"passwordHash",name,phone,role,active,"mustChangePassword")
++      VALUES ($1,$2,$3,$4,$5,'BOSS',TRUE,FALSE)
++    `, [randomUUID(), email, passwordHash, name, phone]);
++    console.log("Usuário-chefe criado. O telefone será verificado no primeiro login.");
++  } catch (error) {
++    console.error("Erro ao cadastrar usuário-chefe:", error);
++    process.exitCode = 1;
++  } finally {
++    await closeDb();
++  }
++}
++
++createAdmin();
+--- a/backend/src/db.js
++++ b/backend/src/db.js
+@@ -7,13 +7,20 @@
+   throw new Error("DATABASE_URL não configurada. Adicione a variável do PostgreSQL do Railway.");
+ }
+ 
++const configuredPoolMax = Number(process.env.DB_POOL_MAX || 10);
++if (!Number.isInteger(configuredPoolMax) || configuredPoolMax < 2 || configuredPoolMax > 30) {
++  throw new Error("DB_POOL_MAX deve ser um número inteiro entre 2 e 30.");
++}
++
+ export const pool = new Pool({
+   connectionString: process.env.DATABASE_URL,
+   ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } :
++       process.env.DATABASE_SSL === "false" ? undefined :
+        (process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : undefined),
+-  max: Number(process.env.DB_POOL_MAX || 10),
++  max: configuredPoolMax,
+   idleTimeoutMillis: 30_000,
+-  connectionTimeoutMillis: 15_000
++  connectionTimeoutMillis: 15_000,
++  keepAlive: true
+ });
+ 
+ pool.on("error", (err) => console.error("Erro inesperado no pool PostgreSQL:", err));
+@@ -24,6 +31,8 @@
+   const client = await pool.connect();
+   try {
+     await client.query("BEGIN");
++    // Serializa o bootstrap quando mais de uma réplica iniciar ao mesmo tempo.
++    await client.query("SELECT pg_advisory_xact_lock(834729103)");
+     await client.query(`
+       CREATE TABLE IF NOT EXISTS admins (
+         id TEXT PRIMARY KEY,
+@@ -34,6 +43,14 @@
+         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+       );
++
++      -- Migração aditiva: preserva as contas administrativas existentes.
++      ALTER TABLE admins ADD COLUMN IF NOT EXISTS role VARCHAR(10) NOT NULL DEFAULT 'STAFF';
++      ALTER TABLE admins ADD COLUMN IF NOT EXISTS phone VARCHAR(20);
++      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "phoneVerifiedAt" TIMESTAMPTZ;
++      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "createdBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
++      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "mustChangePassword" BOOLEAN NOT NULL DEFAULT FALSE;
++      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER NOT NULL DEFAULT 0;
+ 
+       CREATE TABLE IF NOT EXISTS customer_requests (
+         id TEXT PRIMARY KEY,
+@@ -82,10 +99,42 @@
+         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+       );
+ 
++      CREATE TABLE IF NOT EXISTS admin_phone_verifications (
++        id TEXT PRIMARY KEY,
++        "adminId" TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
++        "codeHash" TEXT NOT NULL,
++        "expiresAt" TIMESTAMPTZ NOT NULL,
++        attempts INTEGER NOT NULL DEFAULT 0,
++        "consumedAt" TIMESTAMPTZ,
++        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
++      );
++
++      CREATE TABLE IF NOT EXISTS admin_sessions (
++        id TEXT PRIMARY KEY,
++        "adminId" TEXT NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
++        "tokenVersion" INTEGER NOT NULL,
++        "expiresAt" TIMESTAMPTZ NOT NULL,
++        "revokedAt" TIMESTAMPTZ,
++        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
++        "lastSeenAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
++      );
++
++      CREATE TABLE IF NOT EXISTS customer_upload_sessions (
++        id TEXT PRIMARY KEY,
++        payload JSONB NOT NULL,
++        "expiresAt" TIMESTAMPTZ NOT NULL,
++        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
++      );
++
+       CREATE INDEX IF NOT EXISTS idx_customer_requests_phone ON customer_requests(phone);
++      CREATE INDEX IF NOT EXISTS idx_customer_requests_received ON customer_requests("receivedAt" DESC);
+       CREATE INDEX IF NOT EXISTS idx_customer_requests_status_received ON customer_requests(status, "receivedAt" DESC);
+       CREATE INDEX IF NOT EXISTS idx_customer_documents_request ON customer_documents("requestId");
+       CREATE INDEX IF NOT EXISTS idx_admin_audit_admin_created ON admin_audit_logs("adminId", "createdAt" DESC);
++      CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone_unique ON admins(phone) WHERE phone IS NOT NULL;
++      CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_active ON admin_sessions("adminId", "expiresAt") WHERE "revokedAt" IS NULL;
++      CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
++      CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");
+     `);
+ 
+     const initialTypes = [
+@@ -103,8 +152,13 @@
+       );
+     }
+ 
++    // Remove desafios expirados e sessões antigas sem alterar solicitações/documentos.
++    await client.query(`DELETE FROM admin_phone_verifications WHERE "expiresAt" < NOW() - INTERVAL '1 day'`);
++    await client.query(`DELETE FROM customer_upload_sessions WHERE "expiresAt" < NOW() - INTERVAL '1 day'`);
++    await client.query(`DELETE FROM admin_sessions WHERE "expiresAt" < NOW() - INTERVAL '30 days' OR "revokedAt" < NOW() - INTERVAL '30 days'`);
++
+     await client.query("COMMIT");
+-    console.log("Banco PostgreSQL verificado e estrutura inicializada.");
++    console.log("Banco PostgreSQL verificado e migrações administrativas inicializadas.");
+   } catch (error) {
+     await client.query("ROLLBACK");
+     throw error;
+--- a/backend/src/lib/env.ts
++++ b/backend/src/lib/env.ts
+@@ -6,17 +6,28 @@
+   PORT: z.coerce.number().default(3333),
+   DATABASE_URL: z.string().min(1),
+   DATABASE_SSL: z.string().default("false"),
++  DB_POOL_MAX: z.coerce.number().int().min(2).max(30).default(10),
+   JWT_SECRET: z.string().min(32, "JWT_SECRET precisa ter pelo menos 32 caracteres"),
+   JWT_EXPIRES_IN: z.string().default("8h"),
++  JWT_SESSION_HOURS: z.coerce.number().int().min(1).max(72).default(8),
+   CORS_ORIGIN: z.string().default("http://localhost:5173"),
+-  MAX_FILE_SIZE_MB: z.coerce.number().default(12),
++  MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(25).default(12),
++  UPLOAD_SESSION_MINUTES: z.coerce.number().int().min(5).max(60).default(30),
+   S3_ENDPOINT: z.string().url().optional(),
+   S3_REGION: z.string().default("auto"),
+   S3_BUCKET: z.string().optional(),
+   S3_ACCESS_KEY_ID: z.string().optional(),
+   S3_SECRET_ACCESS_KEY: z.string().optional(),
+-  S3_FORCE_PATH_STYLE: z.string().default("true")
++  S3_FORCE_PATH_STYLE: z.string().default("true"),
++  TWILIO_ACCOUNT_SID: z.string().optional(),
++  TWILIO_AUTH_TOKEN: z.string().optional(),
++  TWILIO_FROM_NUMBER: z.string().optional()
+ });
+ 
+ export const env = schema.parse(process.env);
+-export const storageConfigured = Boolean(env.S3_ENDPOINT && env.S3_BUCKET && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY);
++export const storageConfigured = Boolean(
++  env.S3_ENDPOINT && env.S3_BUCKET && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY
++);
++export const smsConfigured = Boolean(
++  env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM_NUMBER
++);
+--- a/backend/src/lib/storage.ts
++++ b/backend/src/lib/storage.ts
+@@ -1,4 +1,9 @@
+-import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
++import {
++  S3Client,
++  PutObjectCommand,
++  GetObjectCommand,
++  HeadObjectCommand
++} from "@aws-sdk/client-s3";
+ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+ import { env, storageConfigured } from "./env.js";
+ 
+@@ -12,18 +17,40 @@
+   }
+ }) : null;
+ 
+-export async function savePrivateFile(key: string, buffer: Buffer, mimeType: string) {
++function getClient() {
+   if (!client || !env.S3_BUCKET) {
+     throw new Error("Armazenamento privado não configurado. Configure as variáveis S3 no backend.");
+   }
+-  await client.send(new PutObjectCommand({
+-    Bucket: env.S3_BUCKET, Key: key, Body: buffer, ContentType: mimeType
+-  }));
++  return client;
++}
++
++export async function createPrivateUploadUrl(key: string, mimeType: string) {
++  const command = new PutObjectCommand({
++    Bucket: env.S3_BUCKET!,
++    Key: key,
++    ContentType: mimeType
++  });
++  return getSignedUrl(getClient(), command, { expiresIn: 300 });
++}
++
++export async function privateFileExists(key: string) {
++  try {
++    const result = await getClient().send(new HeadObjectCommand({
++      Bucket: env.S3_BUCKET!,
++      Key: key
++    }));
++    return { exists: true, size: result.ContentLength ?? 0, mimeType: result.ContentType ?? "" };
++  } catch (error: any) {
++    if (error?.$metadata?.httpStatusCode === 404 || error?.name === "NotFound" || error?.name === "NoSuchKey") {
++      return { exists: false, size: 0, mimeType: "" };
++    }
++    throw error;
++  }
+ }
+ 
+ export async function getPrivateFileUrl(key: string) {
+-  if (!client || !env.S3_BUCKET) throw new Error("Armazenamento privado não configurado.");
+-  return getSignedUrl(client, new GetObjectCommand({
+-    Bucket: env.S3_BUCKET, Key: key
++  return getSignedUrl(getClient(), new GetObjectCommand({
++    Bucket: env.S3_BUCKET!,
++    Key: key
+   }), { expiresIn: 180 });
+ }
+--- a/backend/src/middleware/auth.ts
++++ b/backend/src/middleware/auth.ts
+@@ -1,20 +1,65 @@
+ import type { Request, Response, NextFunction } from "express";
+ import jwt from "jsonwebtoken";
+ import { env } from "../lib/env.js";
++import { query } from "../db.js";
++
++export type AdminRole = "BOSS" | "STAFF";
+ 
+ export interface AdminRequest extends Request {
+-  admin?: { id: string; email: string };
++  admin?: { id: string; email: string; role: AdminRole; sessionId: string; tokenVersion: number; mustChangePassword: boolean };
+ }
+ 
+-export function requireAdmin(req: AdminRequest, res: Response, next: NextFunction) {
++export async function requireAdmin(req: AdminRequest, res: Response, next: NextFunction) {
+   const header = req.headers.authorization;
+   const token = header?.startsWith("Bearer ") ? header.slice(7) : null;
+   if (!token) return res.status(401).json({ message: "Autenticação necessária." });
++
+   try {
+-    const payload = jwt.verify(token, env.JWT_SECRET) as { sub: string; email: string };
+-    req.admin = { id: payload.sub, email: payload.email };
++    const payload = jwt.verify(token, env.JWT_SECRET) as {
++      sub: string; email: string; role: AdminRole; sid: string; ver: number
++    };
++    if (!payload.sub || !payload.sid || !["BOSS", "STAFF"].includes(payload.role)) {
++      return res.status(401).json({ message: "Sessão inválida ou expirada." });
++    }
++
++    const result = await query(`
++      SELECT a.id,a.email,a.role,a."tokenVersion",a."mustChangePassword",s.id AS "sessionId"
++      FROM admins a
++      JOIN admin_sessions s ON s."adminId"=a.id
++      WHERE a.id=$1 AND a.active=TRUE
++        AND a."tokenVersion"=$2
++        AND s.id=$3 AND s."tokenVersion"=$2
++        AND s."revokedAt" IS NULL AND s."expiresAt">NOW()
++      LIMIT 1
++    `, [payload.sub, payload.ver, payload.sid]);
++
++    const admin = result.rows[0];
++    if (!admin) return res.status(401).json({ message: "Sessão encerrada ou conta desativada. Entre novamente." });
++
++    req.admin = {
++      id: admin.id,
++      email: admin.email,
++      role: admin.role,
++      sessionId: admin.sessionId,
++      tokenVersion: admin.tokenVersion,
++      mustChangePassword: admin.mustChangePassword
++    };
++    if (admin.mustChangePassword && !["/me", "/me/password", "/logout"].includes(req.path)) {
++      return res.status(403).json({ message: "Altere sua senha inicial antes de acessar o painel." });
++    }
++    await query(`UPDATE admin_sessions SET "lastSeenAt"=NOW() WHERE id=$1`, [admin.sessionId]);
+     next();
+-  } catch {
+-    return res.status(401).json({ message: "Sessão inválida ou expirada." });
++  } catch (error: any) {
++    if (error?.name === "JsonWebTokenError" || error?.name === "TokenExpiredError") {
++      return res.status(401).json({ message: "Sessão inválida ou expirada." });
++    }
++    next(error);
+   }
+ }
++
++export function requireBoss(req: AdminRequest, res: Response, next: NextFunction) {
++  if (req.admin?.role !== "BOSS") {
++    return res.status(403).json({ message: "Apenas o usuário-chefe pode acessar esta área." });
++  }
++  next();
++}
+--- a/backend/src/routes/admin.ts
++++ b/backend/src/routes/admin.ts
+@@ -1,33 +1,192 @@
+ import { Router } from "express";
+-import { randomUUID } from "node:crypto";
++import { randomUUID, randomInt, createHmac, timingSafeEqual } from "node:crypto";
+ import bcrypt from "bcryptjs";
+ import jwt from "jsonwebtoken";
+ import { z } from "zod";
+ import { query } from "../db.js";
+ import { env } from "../lib/env.js";
+-import { requireAdmin, type AdminRequest } from "../middleware/auth.js";
++import { sendLoginCode } from "../lib/sms.js";
++import { requireAdmin, requireBoss, type AdminRequest } from "../middleware/auth.js";
+ import { getPrivateFileUrl } from "../lib/storage.js";
+ 
+ export const adminRouter = Router();
++
++const phoneSchema = z.string().trim().min(10).max(20);
++function normalizePhone(value: string) {
++  const digits = value.replace(/\D/g, "");
++  if (digits.length === 11) return `+55${digits}`;
++  if (digits.length === 13 && digits.startsWith("55")) return `+${digits}`;
++  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
++  throw new Error("Informe o telefone com DDD e código do país. Exemplo: +5583999999999.");
++}
++function hashCode(challengeId: string, code: string) {
++  return createHmac("sha256", env.JWT_SECRET).update(`${challengeId}:${code}`).digest("hex");
++}
++async function issuePhoneCode(admin: { id: string; phone: string }, challengeId: string) {
++  const recent = await query(`
++    SELECT COUNT(*)::int AS total FROM admin_phone_verifications
++    WHERE "adminId"=$1 AND "createdAt">NOW()-INTERVAL '10 minutes'
++  `, [admin.id]);
++  if (recent.rows[0].total >= 3) {
++    throw new Error("Limite de códigos atingido. Aguarde 10 minutos antes de tentar novamente.");
++  }
++  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
++  await query(`INSERT INTO admin_phone_verifications (id,"adminId","codeHash","expiresAt",attempts,"consumedAt","createdAt")
++    VALUES ($1,$2,$3,NOW()+INTERVAL '5 minutes',0,NULL,NOW())
++    ON CONFLICT (id) DO UPDATE SET "codeHash"=EXCLUDED."codeHash",
++      "expiresAt"=EXCLUDED."expiresAt",attempts=0,"consumedAt"=NULL,"createdAt"=NOW()`,
++    [challengeId, admin.id, hashCode(challengeId, code)]);
++  await sendLoginCode(admin.phone, code);
++}
++function isBoss(req: AdminRequest) { return req.admin?.role === "BOSS"; }
++function requestScope(req: AdminRequest) {
++  return isBoss(req) ? "" : `r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
++}
+ 
+ adminRouter.post("/login", async (req, res, next) => {
+   try {
+     const input = z.object({ email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
+     if (!input.success) return res.status(400).json({ message: "Informe e-mail e senha válidos." });
+-    const result = await query(`SELECT id,email,name,active,"passwordHash" FROM admins WHERE email=$1 LIMIT 1`, [input.data.email.toLowerCase()]);
++    const result = await query(`
++      SELECT id,email,name,active,"passwordHash",phone,role
++      FROM admins WHERE email=$1 LIMIT 1
++    `, [input.data.email.toLowerCase()]);
+     const admin = result.rows[0];
+     if (!admin || !admin.active || !(await bcrypt.compare(input.data.password, admin.passwordHash))) {
+       return res.status(401).json({ message: "E-mail ou senha incorretos." });
+     }
+-    const token = jwt.sign({ email: admin.email }, env.JWT_SECRET, { subject: admin.id, expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"] });
+-    res.json({ token, admin: { id: admin.id, name: admin.name, email: admin.email } });
+-  } catch (e) { next(e); }
++    if (!admin.phone) return res.status(403).json({ message: "Esta conta ainda não possui telefone cadastrado. Solicite ao usuário-chefe a atualização do cadastro." });
++
++    const challengeId = randomUUID();
++    try {
++      await issuePhoneCode({ id: admin.id, phone: admin.phone }, challengeId);
++    } catch (error: any) {
++      if (error.message?.startsWith("Limite de códigos")) return res.status(429).json({ message: error.message });
++      throw error;
++    }
++    res.json({
++      requiresPhoneVerification: true,
++      challengeId,
++      maskedPhone: `${admin.phone.slice(0, 4)}••••${admin.phone.slice(-4)}`,
++      message: "Enviamos um código de verificação para o telefone cadastrado."
++    });
++  } catch (e) { next(e); }
++});
++
++adminRouter.post("/login/verify-phone", async (req, res, next) => {
++  try {
++    const input = z.object({ challengeId: z.string().uuid(), code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
++    if (!input.success) return res.status(400).json({ message: "Informe o código de seis dígitos." });
++
++    const result = await query(`
++      SELECT v.id,v."codeHash",v.attempts,v."expiresAt",v."consumedAt",
++        a.id AS "adminId",a.email,a.name,a.role,a."tokenVersion",a.active,a.phone,a."mustChangePassword"
++      FROM admin_phone_verifications v
++      JOIN admins a ON a.id=v."adminId"
++      WHERE v.id=$1 LIMIT 1
++    `, [input.data.challengeId]);
++    const row = result.rows[0];
++    if (!row || !row.active || row.consumedAt || new Date(row.expiresAt).getTime() < Date.now()) {
++      return res.status(400).json({ message: "Código expirado ou inválido. Faça login novamente." });
++    }
++    if (row.attempts >= 5) return res.status(429).json({ message: "Limite de tentativas excedido. Faça login novamente." });
++
++    const expected = Buffer.from(row.codeHash, "hex");
++    const actual = Buffer.from(hashCode(input.data.challengeId, input.data.code), "hex");
++    const valid = expected.length === actual.length && timingSafeEqual(expected, actual);
++    if (!valid) {
++      await query(`UPDATE admin_phone_verifications SET attempts=attempts+1 WHERE id=$1`, [input.data.challengeId]);
++      return res.status(401).json({ message: "Código incorreto. Confira o SMS e tente novamente." });
++    }
++
++    await query(`UPDATE admin_phone_verifications SET "consumedAt"=NOW() WHERE id=$1`, [input.data.challengeId]);
++    await query(`UPDATE admins SET "phoneVerifiedAt"=COALESCE("phoneVerifiedAt",NOW()),"updatedAt"=NOW() WHERE id=$1`, [row.adminId]);
++
++    const sessionId = randomUUID();
++    const expiresAt = new Date(Date.now() + env.JWT_SESSION_HOURS * 60 * 60 * 1000);
++    await query(`
++      INSERT INTO admin_sessions (id,"adminId","tokenVersion","expiresAt")
++      VALUES ($1,$2,$3,$4)
++    `, [sessionId, row.adminId, row.tokenVersion, expiresAt]);
++
++    const token = jwt.sign({
++      email: row.email, role: row.role, sid: sessionId, ver: row.tokenVersion
++    }, env.JWT_SECRET, {
++      subject: row.adminId,
++      expiresIn: `${env.JWT_SESSION_HOURS}h`
++    });
++    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGIN',$3)`,
++      [randomUUID(), row.adminId, sessionId]);
++
++    res.json({
++      token,
++      admin: {
++        id: row.adminId, name: row.name, email: row.email, role: row.role,
++        mustChangePassword: row.mustChangePassword ?? false
++      }
++    });
++  } catch (e) { next(e); }
++});
++
++adminRouter.post("/login/resend-code", async (req, res, next) => {
++  try {
++    const input = z.object({ challengeId: z.string().uuid() }).safeParse(req.body);
++    if (!input.success) return res.status(400).json({ message: "Solicitação inválida." });
++    const result = await query(`
++      SELECT v."adminId",a.phone,a.active
++      FROM admin_phone_verifications v JOIN admins a ON a.id=v."adminId"
++      WHERE v.id=$1 AND v."consumedAt" IS NULL AND v."expiresAt">NOW()
++    `, [input.data.challengeId]);
++    const row = result.rows[0];
++    if (!row || !row.active) return res.status(400).json({ message: "Solicitação expirada. Faça login novamente." });
++    await issuePhoneCode({ id: row.adminId, phone: row.phone }, input.data.challengeId);
++    res.json({ message: "Um novo código foi enviado." });
++  } catch (e: any) {
++    if (e.message?.startsWith("Limite de códigos")) return res.status(429).json({ message: e.message });
++    next(e);
++  }
+ });
+ 
+ adminRouter.use(requireAdmin);
+ 
+-adminRouter.get("/dashboard", async (_req, res, next) => {
+-  try {
++adminRouter.get("/me", async (req: AdminRequest, res, next) => {
++  try {
++    const result = await query(`SELECT id,name,email,phone,role,"mustChangePassword" FROM admins WHERE id=$1`, [req.admin!.id]);
++    res.json(result.rows[0]);
++  } catch (e) { next(e); }
++});
++
++adminRouter.post("/logout", async (req: AdminRequest, res, next) => {
++  try {
++    await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE id=$1`, [req.admin!.sessionId]);
++    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGOUT',$3)`,
++      [randomUUID(), req.admin!.id, req.admin!.sessionId]);
++    res.json({ message: "Sessão encerrada." });
++  } catch (e) { next(e); }
++});
++
++adminRouter.patch("/me/password", async (req: AdminRequest, res, next) => {
++  try {
++    const parsed = z.object({
++      currentPassword: z.string().min(8),
++      newPassword: z.string().min(12).max(100)
++    }).safeParse(req.body);
++    if (!parsed.success) return res.status(400).json({ message: "A nova senha deve ter pelo menos 12 caracteres." });
++    const result = await query(`SELECT "passwordHash" FROM admins WHERE id=$1`, [req.admin!.id]);
++    if (!result.rows[0] || !(await bcrypt.compare(parsed.data.currentPassword, result.rows[0].passwordHash))) {
++      return res.status(401).json({ message: "Senha atual incorreta." });
++    }
++    const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
++    await query(`UPDATE admins SET "passwordHash"=$1,"mustChangePassword"=FALSE,"tokenVersion"="tokenVersion"+1,"updatedAt"=NOW() WHERE id=$2`,
++      [passwordHash, req.admin!.id]);
++    await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.admin!.id]);
++    res.json({ message: "Senha alterada. Entre novamente com a nova senha." });
++  } catch (e) { next(e); }
++});
++
++adminRouter.get("/dashboard", async (req: AdminRequest, res, next) => {
++  try {
++    const scope = isBoss(req) ? "" : `WHERE "receivedAt" >= NOW() - INTERVAL '168 hours'`;
+     const result = await query(`
+       SELECT COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE status='RECEIVED')::int AS received,
+@@ -35,21 +194,37 @@
+         COUNT(*) FILTER (WHERE status='IN_REVIEW')::int AS "inReview",
+         COUNT(*) FILTER (WHERE status='CONTACTED')::int AS contacted,
+         COUNT(*) FILTER (WHERE status='COMPLETED')::int AS completed
+-      FROM customer_requests`);
+-    const docs = await query(`SELECT COUNT(*)::int AS documents FROM customer_documents`);
+-    res.json({ ...result.rows[0], documents: docs.rows[0].documents });
+-  } catch (e) { next(e); }
+-});
+-
+-adminRouter.get("/requests", async (req, res, next) => {
+-  try {
+-    const q = String(req.query.q || "").trim();
++      FROM customer_requests ${scope}`);
++    const docsScope = isBoss(req) ? "" : `WHERE r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
++    const docs = await query(`
++      SELECT COUNT(d.id)::int AS documents
++      FROM customer_documents d JOIN customer_requests r ON r.id=d."requestId"
++      ${docsScope}`);
++    res.json({ ...result.rows[0], documents: docs.rows[0].documents, role: req.admin!.role,
++      scope: isBoss(req) ? "ALL" : "LAST_168_HOURS" });
++  } catch (e) { next(e); }
++});
++
++adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
++  try {
++    const q = String(req.query.q || "").trim().slice(0, 100);
+     const status = String(req.query.status || "");
++    const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
++    const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit || "25"), 10) || 25));
++    const offset = (page - 1) * limit;
+     const values: unknown[] = [];
+     const conditions: string[] = [];
++    if (!isBoss(req)) conditions.push(`r."receivedAt" >= NOW() - INTERVAL '168 hours'`);
+     if (q) { values.push(`%${q}%`); conditions.push(`(r."fullName" ILIKE $${values.length} OR r.phone ILIKE $${values.length})`); }
+-    if (status) { values.push(status); conditions.push(`r.status=$${values.length}`); }
++    if (status) {
++      if (!["RECEIVED","DOCUMENTS_PENDING","IN_REVIEW","CONTACTED","COMPLETED","REJECTED"].includes(status)) {
++        return res.status(400).json({ message: "Filtro de status inválido." });
++      }
++      values.push(status); conditions.push(`r.status=$${values.length}`);
++    }
+     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
++    const countResult = await query(`SELECT COUNT(*)::int AS total FROM customer_requests r ${where}`, values);
++    const listValues = [...values, limit, offset];
+     const result = await query(`
+       SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",
+         COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
+@@ -57,16 +232,19 @@
+       LEFT JOIN customer_documents d ON d."requestId"=r.id
+       LEFT JOIN document_types t ON t.id=d."documentTypeId"
+       ${where}
+-      GROUP BY r.id ORDER BY r."receivedAt" DESC LIMIT 100`, values);
+-    res.json(result.rows);
+-  } catch (e) { next(e); }
+-});
+-
+-adminRouter.get("/requests/:id", async (req, res, next) => {
+-  try {
+-    const requestResult = await query(`SELECT * FROM customer_requests WHERE id=$1`, [req.params.id]);
++      GROUP BY r.id ORDER BY r."receivedAt" DESC
++      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, listValues);
++    res.json({ items: result.rows, total: countResult.rows[0].total, page, limit,
++      pages: Math.ceil(countResult.rows[0].total / limit) });
++  } catch (e) { next(e); }
++});
++
++adminRouter.get("/requests/:id", async (req: AdminRequest, res, next) => {
++  try {
++    const scopeCondition = isBoss(req) ? "" : `AND "receivedAt" >= NOW() - INTERVAL '168 hours'`;
++    const requestResult = await query(`SELECT * FROM customer_requests WHERE id=$1 ${scopeCondition}`, [req.params.id]);
+     const item = requestResult.rows[0];
+-    if (!item) return res.status(404).json({ message: "Solicitação não encontrada." });
++    if (!item) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
+     const docsResult = await query(`
+       SELECT d.id,d."originalName",d.status,d."uploadedAt",d."fileKey",t.name
+       FROM customer_documents d JOIN document_types t ON t.id=d."documentTypeId"
+@@ -76,6 +254,12 @@
+       uploadedAt: d.uploadedAt, viewUrl: await getPrivateFileUrl(d.fileKey)
+     })));
+     const { fileKey, ...safeItem } = item;
++    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'REQUEST_VIEWED',$3)`,
++      [randomUUID(), req.admin!.id, req.params.id]);
++    if (docs.length) {
++      await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'DOCUMENT_LINKS_ISSUED',$3)`,
++        [randomUUID(), req.admin!.id, req.params.id]);
++    }
+     res.json({ ...safeItem, documents: docs });
+   } catch (e) { next(e); }
+ });
+@@ -87,25 +271,93 @@
+       notes: z.string().max(2000).optional()
+     }).safeParse(req.body);
+     if (!parsed.success) return res.status(400).json({ message: "Status inválido." });
++    const scopeCondition = isBoss(req) ? "" : `AND "receivedAt" >= NOW() - INTERVAL '168 hours'`;
+     const updated = await query(
+-      `UPDATE customer_requests SET status=$1,notes=COALESCE($2,notes),"updatedAt"=NOW() WHERE id=$3 RETURNING id,status,notes`,
++      `UPDATE customer_requests SET status=$1,notes=COALESCE($2,notes),"updatedAt"=NOW()
++       WHERE id=$3 ${scopeCondition} RETURNING id,status,notes`,
+       [parsed.data.status, parsed.data.notes ?? null, req.params.id]
+     );
+-    if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada." });
++    if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
+     await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
+       [randomUUID(), req.admin!.id, `STATUS_${parsed.data.status}`, req.params.id]);
+     res.json(updated.rows[0]);
+   } catch (e) { next(e); }
+ });
+ 
+-adminRouter.get("/document-types", async (_req, res, next) => {
++// Gestão de usuários administrativos: exclusiva do usuário-chefe.
++adminRouter.get("/users", requireBoss, async (_req, res, next) => {
++  try {
++    const result = await query(`
++      SELECT a.id,a.name,a.email,a.phone,a.role,a.active,a."phoneVerifiedAt",
++        a."mustChangePassword",a."createdAt",creator.name AS "createdByName"
++      FROM admins a LEFT JOIN admins creator ON creator.id=a."createdBy"
++      ORDER BY a."createdAt" DESC
++    `);
++    res.json(result.rows);
++  } catch (e) { next(e); }
++});
++
++adminRouter.post("/users", requireBoss, async (req: AdminRequest, res, next) => {
++  try {
++    const parsed = z.object({
++      name: z.string().trim().min(2).max(120),
++      email: z.string().trim().email().max(255),
++      phone: phoneSchema,
++      password: z.string().min(12).max(100)
++    }).safeParse(req.body);
++    if (!parsed.success) return res.status(400).json({ message: "Informe nome, e-mail, telefone e senha inicial (mínimo 12 caracteres)." });
++    let phone: string;
++    try { phone = normalizePhone(parsed.data.phone); }
++    catch (e: any) { return res.status(400).json({ message: e.message }); }
++
++    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
++    const id = randomUUID();
++    const result = await query(`
++      INSERT INTO admins (id,email,"passwordHash",name,phone,role,active,"createdBy","mustChangePassword")
++      VALUES ($1,$2,$3,$4,$5,'STAFF',TRUE,$6,TRUE)
++      RETURNING id,name,email,phone,role,active,"mustChangePassword","createdAt"
++    `, [id, parsed.data.email.toLowerCase(), passwordHash, parsed.data.name, phone, req.admin!.id]);
++    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'ADMIN_CREATED',$3)`,
++      [randomUUID(), req.admin!.id, id]);
++    res.status(201).json(result.rows[0]);
++  } catch (e: any) {
++    if (e.code === "23505") return res.status(409).json({ message: "Já existe uma conta com esse e-mail ou telefone." });
++    next(e);
++  }
++});
++
++adminRouter.patch("/users/:id/active", requireBoss, async (req: AdminRequest, res, next) => {
++  try {
++    const parsed = z.object({ active: z.boolean() }).safeParse(req.body);
++    if (!parsed.success) return res.status(400).json({ message: "Informe se a conta deve ficar ativa." });
++    if (req.params.id === req.admin!.id && !parsed.data.active) {
++      return res.status(400).json({ message: "O usuário-chefe não pode desativar a própria conta." });
++    }
++    const result = await query(`
++      UPDATE admins SET active=$1,
++        "tokenVersion"=CASE WHEN $1=FALSE THEN "tokenVersion"+1 ELSE "tokenVersion" END,
++        "updatedAt"=NOW()
++      WHERE id=$2 AND role='STAFF'
++      RETURNING id,name,email,phone,role,active
++    `, [parsed.data.active, req.params.id]);
++    if (!result.rowCount) return res.status(404).json({ message: "Usuário não encontrado ou não pode ser alterado por esta operação." });
++    if (!parsed.data.active) {
++      await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.params.id]);
++    }
++    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
++      [randomUUID(), req.admin!.id, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", req.params.id]);
++    res.json(result.rows[0]);
++  } catch (e) { next(e); }
++});
++
++adminRouter.get("/document-types", requireBoss, async (_req, res, next) => {
+   try {
+     const result = await query(`SELECT id,name,description,required,active,"sortOrder" FROM document_types ORDER BY "sortOrder" ASC`);
+     res.json(result.rows);
+   } catch (e) { next(e); }
+ });
+ 
+-adminRouter.post("/document-types", async (req, res, next) => {
++adminRouter.post("/document-types", requireBoss, async (req, res, next) => {
+   try {
+     const parsed = z.object({ name: z.string().trim().min(2).max(80), description: z.string().max(250).optional(), required: z.boolean().default(true) }).safeParse(req.body);
+     if (!parsed.success) return res.status(400).json({ message: "Confira os dados do documento." });
+@@ -117,7 +369,7 @@
+   } catch (e) { next(e); }
+ });
+ 
+-adminRouter.patch("/document-types/:id", async (req, res, next) => {
++adminRouter.patch("/document-types/:id", requireBoss, async (req, res, next) => {
+   try {
+     const parsed = z.object({ name: z.string().trim().min(2).max(80).optional(), description: z.string().max(250).optional(), required: z.boolean().optional(), active: z.boolean().optional() }).safeParse(req.body);
+     if (!parsed.success) return res.status(400).json({ message: "Dados inválidos." });
+--- a/backend/src/routes/public.ts
++++ b/backend/src/routes/public.ts
+@@ -1,24 +1,31 @@
+ import { Router } from "express";
+-import multer from "multer";
+ import { z } from "zod";
+ import { randomUUID } from "node:crypto";
+ import { query, pool } from "../db.js";
+-import { savePrivateFile } from "../lib/storage.js";
++import { createPrivateUploadUrl, privateFileExists } from "../lib/storage.js";
+ import { env } from "../lib/env.js";
+ 
+ export const publicRouter = Router();
+-const upload = multer({
+-  storage: multer.memoryStorage(),
+-  limits: { fileSize: env.MAX_FILE_SIZE_MB * 1024 * 1024, files: 8 },
+-  fileFilter: (_req, file, cb) => {
+-  const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+ 
+-  if (allowed.includes(file.mimetype)) {
+-    cb(null, true);
+-  } else {
+-    cb(new Error("Formato não permitido. Envie JPG, PNG, WEBP ou PDF."));
+-  }
+-  }
++function normalizeCustomerPhone(value: string) {
++  const digits = value.replace(/\D/g, "");
++  if (digits.length === 10 || digits.length === 11) return `+55${digits}`;
++  if (digits.length === 12 || digits.length === 13) return `+${digits}`;
++  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
++  throw new Error("Informe um telefone válido com DDD.");
++}
++
++const prepareSchema = z.object({
++  fullName: z.string().trim().min(3).max(120),
++  phone: z.string().trim().min(10).max(20),
++  privacyAccepted: z.literal(true),
++  privacyVersion: z.string().max(30).optional(),
++  documents: z.array(z.object({
++    documentTypeId: z.string().min(1).max(100),
++    originalName: z.string().trim().min(1).max(180),
++    mimeType: z.enum(["image/jpeg", "image/png", "image/webp", "application/pdf"]),
++    sizeBytes: z.number().int().positive()
++  })).min(1).max(8)
+ });
+ 
+ publicRouter.get("/document-types", async (_req, res, next) => {
+@@ -28,68 +35,126 @@
+   } catch (e) { next(e); }
+ });
+ 
+-const submitSchema = z.object({
+-  fullName: z.string().trim().min(3).max(120),
+-  phone: z.string().trim().min(10).max(20),
+-  privacyAccepted: z.coerce.boolean().refine(Boolean, "É necessário aceitar o aviso de privacidade."),
+-  privacyVersion: z.string().max(30).optional()
+-});
++// Cria uma sessão temporária e URLs assinadas. Os arquivos vão direto do navegador para o R2.
++publicRouter.post("/uploads/prepare", async (req, res, next) => {
++  try {
++    const parsed = prepareSchema.safeParse(req.body);
++    if (!parsed.success) return res.status(400).json({ message: "Confira os dados e os documentos selecionados.", errors: parsed.error.flatten() });
+ 
+-publicRouter.post("/requests", upload.array("documents", 8), async (req, res, next) => {
+-  const client = await pool.connect();
+-  const storedKeys: string[] = [];
+-  try {
+-    const parsed = submitSchema.safeParse(req.body);
+-    if (!parsed.success) return res.status(400).json({ message: "Confira nome, telefone e consentimento.", errors: parsed.error.flatten() });
+-
+-    const files = (req.files as Express.Multer.File[]) || [];
+-    if (!files.length) return res.status(400).json({ message: "Anexe os documentos solicitados." });
+-
+-    let documentMeta: Array<{ fieldName: string; documentTypeId: string }>;
+-    try { documentMeta = JSON.parse(String(req.body.documentMeta || "[]")); }
+-    catch { return res.status(400).json({ message: "A identificação dos documentos é inválida." }); }
++    const maxBytes = env.MAX_FILE_SIZE_MB * 1024 * 1024;
++    if (parsed.data.documents.some(d => d.sizeBytes > maxBytes)) {
++      return res.status(413).json({ message: `Cada documento pode ter no máximo ${env.MAX_FILE_SIZE_MB} MB.` });
++    }
++    const typeIds = parsed.data.documents.map(d => d.documentTypeId);
++    if (new Set(typeIds).size !== typeIds.length) {
++      return res.status(400).json({ message: "Envie apenas um arquivo por tipo de documento." });
++    }
+ 
+     const activeTypes = await query(`SELECT id,required FROM document_types WHERE active=TRUE`);
+-    const typeIds = new Set(activeTypes.rows.map(t => t.id));
+-    if (documentMeta.length !== files.length || documentMeta.some(m => !typeIds.has(m.documentTypeId))) {
+-      return res.status(400).json({ message: "A identificação dos documentos é inválida." });
++    const activeIds = new Set(activeTypes.rows.map(t => t.id));
++    if (parsed.data.documents.some(d => !activeIds.has(d.documentTypeId))) {
++      return res.status(400).json({ message: "Um dos tipos de documento não está mais disponível." });
+     }
+-    const uploadedTypes = new Set(documentMeta.map(m => m.documentTypeId));
+-    if (activeTypes.rows.some(t => t.required && !uploadedTypes.has(t.id))) {
++    const providedIds = new Set(typeIds);
++    if (activeTypes.rows.some(t => t.required && !providedIds.has(t.id))) {
+       return res.status(400).json({ message: "Envie todos os documentos obrigatórios." });
+     }
+ 
++    let phone: string;
++    try { phone = normalizeCustomerPhone(parsed.data.phone); }
++    catch (e: any) { return res.status(400).json({ message: e.message }); }
++
+     const requestId = randomUUID();
++    const docs = parsed.data.documents.map(document => ({
++      id: randomUUID(),
++      typeId: document.documentTypeId,
++      key: `requests/${requestId}/${randomUUID()}`,
++      originalName: document.originalName.replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 180),
++      mimeType: document.mimeType,
++      sizeBytes: document.sizeBytes
++    }));
++    const sessionId = randomUUID();
++    const payload = {
++      requestId,
++      fullName: parsed.data.fullName,
++      phone,
++      privacyAccepted: true,
++      privacyVersion: parsed.data.privacyVersion || "v1",
++      documents: docs
++    };
++
++    await query(`INSERT INTO customer_upload_sessions (id,payload,"expiresAt") VALUES ($1,$2::jsonb,NOW()+($3::text || ' minutes')::interval)`,
++      [sessionId, JSON.stringify(payload), env.UPLOAD_SESSION_MINUTES]);
++
++    const uploads = await Promise.all(docs.map(async doc => ({
++      documentId: doc.id,
++      documentTypeId: doc.typeId,
++      originalName: doc.originalName,
++      mimeType: doc.mimeType,
++      sizeBytes: doc.sizeBytes,
++      uploadUrl: await createPrivateUploadUrl(doc.key, doc.mimeType)
++    })));
++
++    res.status(201).json({
++      uploadSessionId: sessionId,
++      expiresInMinutes: env.UPLOAD_SESSION_MINUTES,
++      uploads
++    });
++  } catch (e) { next(e); }
++});
++
++// Confirma que todos os objetos chegaram ao R2 antes de gravar a solicitação definitiva.
++publicRouter.post("/requests/complete", async (req, res, next) => {
++  const input = z.object({ uploadSessionId: z.string().uuid() }).safeParse(req.body);
++  if (!input.success) return res.status(400).json({ message: "Sessão de envio inválida." });
++
++  const client = await pool.connect();
++  try {
++    const sessionResult = await client.query(`
++      SELECT payload FROM customer_upload_sessions
++      WHERE id=$1 AND "expiresAt">NOW() FOR UPDATE
++    `, [input.data.uploadSessionId]);
++    const session = sessionResult.rows[0];
++    if (!session) return res.status(400).json({ message: "A sessão de envio expirou. Reinicie o envio dos documentos." });
++
++    const payload = session.payload as {
++      requestId: string; fullName: string; phone: string; privacyAccepted: boolean;
++      privacyVersion: string; documents: Array<{ id: string; typeId: string; key: string; originalName: string; mimeType: string; sizeBytes: number }>
++    };
++
++    const objects = await Promise.all(payload.documents.map(async doc => ({
++      doc, stored: await privateFileExists(doc.key)
++    })));
++    const missing = objects.find(({ doc, stored }) =>
++      !stored.exists || stored.size !== doc.sizeBytes || stored.mimeType !== doc.mimeType
++    );
++    if (missing) return res.status(409).json({ message: `O arquivo "${missing.doc.originalName}" não foi recebido corretamente. Tente enviá-lo novamente.` });
++
+     const due = new Date(Date.now() + 48 * 60 * 60 * 1000);
+-    const docs = [];
+-    for (let i = 0; i < files.length; i++) {
+-      const file = files[i];
+-      const key = `requests/${requestId}/${randomUUID()}`;
+-      await savePrivateFile(key, file.buffer, file.mimetype);
+-      storedKeys.push(key);
+-      docs.push({ id: randomUUID(), typeId: documentMeta[i].documentTypeId, key, file });
+-    }
+-
+     await client.query("BEGIN");
+     await client.query(
+       `INSERT INTO customer_requests (id,"fullName",phone,"privacyAccepted","privacyVersion","contactDueAt")
+        VALUES ($1,$2,$3,TRUE,$4,$5)`,
+-      [requestId, parsed.data.fullName, parsed.data.phone, parsed.data.privacyVersion || "v1", due]
++      [payload.requestId, payload.fullName, payload.phone, payload.privacyVersion, due]
+     );
+-    for (const doc of docs) {
++    for (const doc of payload.documents) {
+       await client.query(
+         `INSERT INTO customer_documents (id,"requestId","documentTypeId","fileKey","originalName","mimeType","sizeBytes")
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+-        [doc.id, requestId, doc.typeId, doc.key, doc.file.originalname.slice(0,180), doc.file.mimetype, doc.file.size]
++        [doc.id, payload.requestId, doc.typeId, doc.key, doc.originalName, doc.mimeType, doc.sizeBytes]
+       );
+     }
++    await client.query(`DELETE FROM customer_upload_sessions WHERE id=$1`, [input.data.uploadSessionId]);
+     await client.query("COMMIT");
++
+     res.status(201).json({
+       message: "Documentação recebida. A empresa entrará em contato em até 48 horas.",
+-      request: { id: requestId, receivedAt: new Date(), contactDueAt: due, status: "RECEIVED" }
++      request: { id: payload.requestId, receivedAt: new Date(), contactDueAt: due, status: "RECEIVED" }
+     });
+   } catch (e) {
+     try { await client.query("ROLLBACK"); } catch {}
+     next(e);
+-  } finally { client.release(); }
++  } finally {
++    client.release();
++  }
+ });
+--- a/backend/src/scripts/create-admin.ts
++++ b/backend/src/scripts/create-admin.ts
+@@ -5,19 +5,29 @@
+ import { initDb, query, closeDb } from "../db.js";
+ 
+ const rl = readline.createInterface({ input, output });
++function normalizePhone(value: string) {
++  const digits = value.replace(/\D/g, "");
++  if (digits.length === 11) return `+55${digits}`;
++  if (digits.length === 13 && digits.startsWith("55")) return `+${digits}`;
++  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
++  throw new Error("Informe o telefone no formato +5583999999999.");
++}
+ try {
+   await initDb();
+-  const name = (await rl.question("Nome do administrador: ")).trim();
++  const name = (await rl.question("Nome do usuário-chefe: ")).trim();
+   const email = (await rl.question("E-mail: ")).trim().toLowerCase();
++  const phone = normalizePhone((await rl.question("Telefone (+5583999999999): ")).trim());
+   const password = await rl.question("Senha (mínimo 12 caracteres): ");
+   if (name.length < 2) throw new Error("Informe um nome válido.");
+   if (password.length < 12) throw new Error("Use uma senha com pelo menos 12 caracteres.");
++  const existingBoss = await query(`SELECT id FROM admins WHERE role='BOSS' LIMIT 1`);
++  if (existingBoss.rowCount) throw new Error("Já existe um usuário-chefe.");
+   const passwordHash = await bcrypt.hash(password, 12);
+   await query(
+-    `INSERT INTO admins (id,email,"passwordHash",name) VALUES ($1,$2,$3,$4)`,
+-    [randomUUID(), email, passwordHash, name]
++    `INSERT INTO admins (id,email,"passwordHash",name,phone,role) VALUES ($1,$2,$3,$4,$5,'BOSS')`,
++    [randomUUID(), email, passwordHash, name, phone]
+   );
+-  console.log("Administrador criado com sucesso.");
++  console.log("Usuário-chefe criado. O telefone será verificado no primeiro login.");
+ } catch (e) {
+   console.error(e);
+   process.exitCode = 1;
+--- a/backend/src/server.ts
++++ b/backend/src/server.ts
+@@ -1,4 +1,3 @@
+-
+ import express from "express";
+ import cors from "cors";
+ import helmet from "helmet";
+@@ -11,12 +10,7 @@
+ import { adminRouter } from "./routes/admin.js";
+ 
+ const app = express();
+-
+ app.set("trust proxy", 1);
+-
+-// ======================================================
+-// CORS - CONFIGURAÇÃO DE ORIGENS AUTORIZADAS
+-// ======================================================
+ 
+ const allowedOrigins = env.CORS_ORIGIN
+   .split(",")
+@@ -25,91 +19,56 @@
+ 
+ const corsOptions: cors.CorsOptions = {
+   origin: (origin, callback) => {
+-    // Permite requisições sem Origin, como chamadas internas.
+-    if (!origin) {
+-      return callback(null, true);
+-    }
+-
++    if (!origin) return callback(null, true);
+     const normalizedOrigin = origin.replace(/\/$/, "");
+-
+-    if (allowedOrigins.includes(normalizedOrigin)) {
+-      return callback(null, true);
+-    }
+-
++    if (allowedOrigins.includes(normalizedOrigin)) return callback(null, true);
+     console.warn(`CORS bloqueou a origem: ${origin}`);
+-
+     return callback(new Error("Origem não autorizada pelo CORS."));
+   },
+-
+-  methods: [
+-    "GET",
+-    "POST",
+-    "PUT",
+-    "PATCH",
+-    "DELETE",
+-    "OPTIONS"
+-  ],
+-
+-  allowedHeaders: [
+-    "Content-Type",
+-    "Authorization"
+-  ],
+-
++  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
++  allowedHeaders: ["Content-Type", "Authorization"],
+   optionsSuccessStatus: 204,
+   credentials: false
+ };
+ 
+-// ======================================================
+-// MIDDLEWARES GLOBAIS
+-// ======================================================
+-
+ app.use(helmet());
+-
+-// CORS antes das rotas e do Rate Limit.
+ app.use(cors(corsOptions));
+-
+-// Tratamento explícito das requisições OPTIONS.
+ app.options(/.*/, cors(corsOptions));
+-
+ app.use(express.json({ limit: "1mb" }));
+-
+ app.use(morgan("combined"));
+ 
+-// ======================================================
+-// RATE LIMIT
+-// ======================================================
++app.use("/api", rateLimit({
++  windowMs: 15 * 60 * 1000,
++  limit: 300,
++  standardHeaders: true,
++  legacyHeaders: false,
++  message: { message: "Muitas requisições. Tente novamente mais tarde." }
++}));
+ 
+-app.use(
+-  "/api",
+-  rateLimit({
+-    windowMs: 15 * 60 * 1000,
+-    limit: 300,
+-    standardHeaders: true,
+-    legacyHeaders: false,
+-    message: {
+-      message: "Muitas requisições. Tente novamente mais tarde."
+-    }
+-  })
+-);
+-
+-// ======================================================
+-// ROTAS
+-// ======================================================
++const loginLimiter = rateLimit({
++  windowMs: 15 * 60 * 1000,
++  limit: 30,
++  standardHeaders: true,
++  legacyHeaders: false,
++  message: { message: "Muitas tentativas de login neste endereço. Aguarde 15 minutos." }
++});
++const otpLimiter = rateLimit({
++  windowMs: 15 * 60 * 1000,
++  limit: 100,
++  standardHeaders: true,
++  legacyHeaders: false,
++  message: { message: "Muitas tentativas de verificação neste endereço. Aguarde antes de tentar novamente." }
++});
+ 
+ app.get("/health", (_req, res) => {
+-  res.json({
+-    ok: true,
+-    service: "consorcio-app-api"
+-  });
++  res.json({ ok: true, service: "consorcio-app-api" });
+ });
+ 
+ app.use("/api/public", publicRouter);
+-
++app.use("/api/admin/login", loginLimiter);
++app.use("/api/admin/login/verify-phone", otpLimiter);
++app.use("/api/admin/login/resend-code", otpLimiter);
+ app.use("/api/admin", adminRouter);
+-
+-// ======================================================
+-// TRATAMENTO GLOBAL DE ERROS
+-// ======================================================
+ 
+ app.use((
+   err: any,
+@@ -118,69 +77,41 @@
+   _next: express.NextFunction
+ ) => {
+   console.error("Erro na API:", err);
+-
+   const status =
+-    err?.name === "MulterError" ? 400 :
+     err?.message === "Origem não autorizada pelo CORS." ? 403 :
++    err?.$metadata?.httpStatusCode === 404 ? 404 :
+     500;
+-
+   res.status(status).json({
+-    message:
+-      status === 400
+-        ? err.message
+-        : status === 403
+-          ? "Origem não autorizada."
+-          : "Erro interno. Tente novamente."
++    message: status === 403
++      ? "Origem não autorizada."
++      : "Erro interno. Tente novamente."
+   });
+ });
+-
+-// ======================================================
+-// INICIALIZAÇÃO DO SERVIDOR
+-// ======================================================
+ 
+ let server: ReturnType<typeof app.listen>;
+ 
+ async function start() {
+   await initDb();
+-
+   server = app.listen(env.PORT, () => {
+     console.log(`API rodando na porta ${env.PORT}`);
+     console.log("Origens autorizadas pelo CORS:", allowedOrigins);
++    console.log(`Pool PostgreSQL máximo por réplica: ${env.DB_POOL_MAX}`);
+   });
+ }
+ 
+-// ======================================================
+-// ENCERRAMENTO SEGURO
+-// ======================================================
+-
+ async function shutdown() {
+   console.log("Encerrando API...");
+-
+   if (server) {
+     await new Promise<void>((resolve, reject) => {
+-      server.close(error => {
+-        if (error) reject(error);
+-        else resolve();
+-      });
++      server.close(error => error ? reject(error) : resolve());
+     });
+   }
+-
+   await closeDb();
+-
+   console.log("API encerrada.");
+ }
+ 
+-process.on("SIGTERM", () => {
+-  shutdown().catch(console.error);
+-});
+-
+-process.on("SIGINT", () => {
+-  shutdown().catch(console.error);
+-});
+-
+-// ======================================================
+-// EXECUÇÃO
+-// ======================================================
++process.on("SIGTERM", () => { shutdown().catch(console.error); });
++process.on("SIGINT", () => { shutdown().catch(console.error); });
+ 
+ start().catch(error => {
+   console.error("Falha ao inicializar a API:", error);
+--- a/frontend/src/pages/AdminDashboard.tsx
++++ b/frontend/src/pages/AdminDashboard.tsx
+@@ -1,74 +1,264 @@
+ import { useEffect, useState } from "react";
+-import { Search, LogOut, FileText, Clock3, Users, CheckCircle2, ExternalLink, Plus, X } from "lucide-react";
++import {
++  Search, LogOut, FileText, Clock3, Users, CheckCircle2, ExternalLink,
++  Plus, X, UserPlus, ShieldCheck, UserCog, KeyRound, ChevronLeft, ChevronRight
++} from "lucide-react";
+ import { useNavigate } from "react-router-dom";
+ import { api } from "../api";
+ import { statusLabels, type RequestStatus } from "../types";
+ 
+-type Dashboard = { total: number; received: number; pending: number; inReview: number; contacted: number; completed: number; documents: number };
+-type RequestItem = { id: string; fullName: string; phone: string; status: RequestStatus; receivedAt: string; contactDueAt: string; documents: Array<{ id: string; originalName: string; status: string; documentType: { name: string } }> };
+-type Detail = Omit<RequestItem, "documents"> & { notes?: string; documents: Array<{ id: string; name: string; originalName: string; status: string; uploadedAt: string; viewUrl: string }> };
++type Role = "BOSS" | "STAFF";
++type Dashboard = {
++  total: number; received: number; pending: number; inReview: number;
++  contacted: number; completed: number; documents: number; role: Role; scope: string;
++};
++type RequestItem = {
++  id: string; fullName: string; phone: string; status: RequestStatus;
++  receivedAt: string; contactDueAt: string;
++  documents: Array<{ id: string; originalName: string; status: string; documentType: { name: string } }>;
++};
++type RequestPage = { items: RequestItem[]; total: number; page: number; limit: number; pages: number };
++type Detail = Omit<RequestItem, "documents"> & {
++  notes?: string;
++  documents: Array<{ id: string; name: string; originalName: string; status: string; uploadedAt: string; viewUrl: string }>;
++};
++type AdminUser = {
++  id: string; name: string; email: string; phone: string; role: Role; active: boolean;
++  phoneVerifiedAt: string | null; mustChangePassword: boolean; createdAt: string; createdByName?: string;
++};
++type Me = { id: string; name: string; email: string; phone: string; role: Role; mustChangePassword: boolean };
+ const token = () => sessionStorage.getItem("adminToken") || "";
+ 
+ export default function AdminDashboard() {
+   const navigate = useNavigate();
++  const [me, setMe] = useState<Me | null>(null);
+   const [stats, setStats] = useState<Dashboard | null>(null);
+   const [items, setItems] = useState<RequestItem[]>([]);
++  const [total, setTotal] = useState(0);
++  const [pages, setPages] = useState(1);
++  const [page, setPage] = useState(1);
+   const [query, setQuery] = useState("");
+   const [selected, setSelected] = useState<Detail | null>(null);
+   const [types, setTypes] = useState<any[]>([]);
++  const [users, setUsers] = useState<AdminUser[]>([]);
+   const [showTypes, setShowTypes] = useState(false);
++  const [showUsers, setShowUsers] = useState(false);
+   const [newType, setNewType] = useState("");
++  const [userForm, setUserForm] = useState({ name: "", email: "", phone: "+55", password: "" });
++  const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
+   const [error, setError] = useState("");
++  const [notice, setNotice] = useState("");
++  const [loading, setLoading] = useState(false);
++  const isBoss = me?.role === "BOSS";
++
++  async function loadRequests() {
++    const result = await api<RequestPage>(
++      `/admin/requests?q=${encodeURIComponent(query)}&page=${page}&limit=25`, {}, token()
++    );
++    setItems(result.items); setTotal(result.total); setPages(Math.max(1, result.pages));
++  }
+ 
+   async function load() {
+     try {
+-      const [s, r, t] = await Promise.all([
++      setError("");
++      const profile = await api<Me>("/admin/me", {}, token());
++      setMe(profile);
++      const [dashboard] = await Promise.all([
+         api<Dashboard>("/admin/dashboard", {}, token()),
+-        api<RequestItem[]>(`/admin/requests?q=${encodeURIComponent(query)}`, {}, token()),
+-        api<any[]>("/admin/document-types", {}, token())
++        loadRequests()
+       ]);
+-      setStats(s); setItems(r); setTypes(t);
+-    } catch (e: any) { setError(e.message); if (e.message.includes("Sessão")) navigate("/admin"); }
+-  }
+-  useEffect(() => { if (!token()) navigate("/admin"); else void load(); }, []);
+-  useEffect(() => { const id = setTimeout(() => void load(), 250); return () => clearTimeout(id); }, [query]);
++      setStats(dashboard);
++      if (profile.role === "BOSS") {
++        const [u, t] = await Promise.all([
++          api<AdminUser[]>("/admin/users", {}, token()),
++          api<any[]>("/admin/document-types", {}, token())
++        ]);
++        setUsers(u); setTypes(t);
++      } else {
++        setUsers([]); setTypes([]);
++      }
++    } catch (e: any) {
++      setError(e.message);
++      if (e.message.toLowerCase().includes("sessão") || e.message.toLowerCase().includes("autenticação")) {
++        sessionStorage.clear(); navigate("/admin");
++      }
++    }
++  }
++
++  useEffect(() => {
++    if (!token()) navigate("/admin");
++    else void load();
++  }, []);
++
++  useEffect(() => {
++    if (!me) return;
++    const timer = window.setTimeout(() => {
++      setPage(1);
++      void loadRequests().catch((e: any) => setError(e.message));
++    }, 300);
++    return () => window.clearTimeout(timer);
++  }, [query]);
++
++  useEffect(() => {
++    if (!me) return;
++    void loadRequests().catch((e: any) => setError(e.message));
++  }, [page]);
+ 
+   async function openRequest(id: string) {
+     try { setSelected(await api<Detail>(`/admin/requests/${id}`, {}, token())); }
+     catch (e: any) { setError(e.message); }
+   }
++
+   async function changeStatus(status: RequestStatus) {
+     if (!selected) return;
+     try {
+-      await api(`/admin/requests/${selected.id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }, token());
+-      await openRequest(selected.id); await load();
+-    } catch (e: any) { setError(e.message); }
+-  }
++      await api(`/admin/requests/${selected.id}/status`, {
++        method: "PATCH", body: JSON.stringify({ status })
++      }, token());
++      await openRequest(selected.id);
++      await load();
++      setNotice("Situação atualizada.");
++    } catch (e: any) { setError(e.message); }
++  }
++
+   async function addType() {
+-    if (!newType.trim()) return;
+-    try {
+-      await api("/admin/document-types", { method: "POST", body: JSON.stringify({ name: newType, required: true }) }, token());
++    if (!newType.trim() || !isBoss) return;
++    try {
++      await api("/admin/document-types", {
++        method: "POST", body: JSON.stringify({ name: newType, required: true })
++      }, token());
+       setNewType(""); await load();
+     } catch (e: any) { setError(e.message); }
+   }
+ 
++  async function createUser(e: React.FormEvent) {
++    e.preventDefault();
++    try {
++      await api("/admin/users", { method: "POST", body: JSON.stringify(userForm) }, token());
++      setUserForm({ name: "", email: "", phone: "+55", password: "" });
++      setNotice("Conta criada. O usuário deverá entrar com a senha inicial e confirmar o telefone por SMS.");
++      await load();
++    } catch (e: any) { setError(e.message); }
++  }
++
++  async function toggleUser(user: AdminUser) {
++    try {
++      await api(`/admin/users/${user.id}/active`, {
++        method: "PATCH", body: JSON.stringify({ active: !user.active })
++      }, token());
++      await load();
++    } catch (e: any) { setError(e.message); }
++  }
++
++  async function changePassword(e: React.FormEvent) {
++    e.preventDefault();
++    try {
++      await api("/admin/me/password", { method: "PATCH", body: JSON.stringify(passwordForm) }, token());
++      sessionStorage.clear();
++      navigate("/admin");
++    } catch (e: any) { setError(e.message); }
++  }
++
++  async function logout() {
++    try { await api("/admin/logout", { method: "POST" }, token()); } catch {}
++    sessionStorage.clear();
++    navigate("/admin");
++  }
++
+   return <main className="dashboard-shell">
+-    <header className="dashboard-top"><div><span className="eyebrow">PAINEL DE CONTROLE</span><h1>Solicitações</h1><p>Olá, {sessionStorage.getItem("adminName") || "administrador"}.</p></div><button className="logout-button" onClick={() => { sessionStorage.clear(); navigate("/admin"); }}><LogOut size={17}/> Sair</button></header>
++    <header className="dashboard-top">
++      <div>
++        <span className="eyebrow">PAINEL DE CONTROLE · {me?.role === "BOSS" ? "USUÁRIO-CHEFE" : "OPERADOR"}</span>
++        <h1>Solicitações</h1>
++        <p>Olá, {me?.name || sessionStorage.getItem("adminName") || "administrador"}.</p>
++      </div>
++      <button className="logout-button" onClick={logout}><LogOut size={17}/> Sair</button>
++    </header>
++
++    {me?.mustChangePassword && <section className="requests-panel security-panel">
++      <div className="panel-heading"><div><h2><KeyRound size={17}/> Troca de senha obrigatória</h2><p>Defina uma senha pessoal antes de continuar.</p></div></div>
++      <form className="user-form-grid" onSubmit={changePassword}>
++        <label className="field-label">Senha inicial<input type="password" value={passwordForm.currentPassword} onChange={e => setPasswordForm(v => ({ ...v, currentPassword: e.target.value }))} required autoComplete="current-password"/></label>
++        <label className="field-label">Nova senha (mínimo 12 caracteres)<input type="password" minLength={12} value={passwordForm.newPassword} onChange={e => setPasswordForm(v => ({ ...v, newPassword: e.target.value }))} required autoComplete="new-password"/></label>
++        <button className="primary-button full">Alterar senha e entrar novamente</button>
++      </form>
++    </section>}
++
+     {stats && <section className="stats-grid">
+       <Stat icon={<Users/>} label="Interessados" value={stats.total}/>
+       <Stat icon={<FileText/>} label="Documentos" value={stats.documents}/>
+       <Stat icon={<Clock3/>} label="Aguardando análise" value={stats.received + stats.pending}/>
+       <Stat icon={<CheckCircle2/>} label="Concluídas" value={stats.completed}/>
+     </section>}
+-    <section className="requests-panel"><div className="panel-heading"><div><h2>Últimas solicitações</h2><p>Acompanhe os cadastros recebidos.</p></div><button className="outline-button" onClick={() => setShowTypes(!showTypes)}><Plus size={16}/> Documentos</button></div>
++
++    {me?.role === "STAFF" && <div className="scope-notice"><ShieldCheck size={16}/> Seu acesso mostra somente solicitações recebidas nas últimas 168 horas.</div>}
++    {me?.role === "BOSS" && <div className="scope-notice"><ShieldCheck size={16}/> Acesso de usuário-chefe: histórico completo e gestão das contas administrativas.</div>}
++    {error && <div className="error-banner">{error}</div>}
++    {notice && <div className="success-detail"><CheckCircle2 size={16}/>{notice}<button onClick={() => setNotice("")}>Fechar</button></div>}
++
++    <section className="requests-panel">
++      <div className="panel-heading">
++        <div><h2>Solicitações recebidas</h2><p>{isBoss ? "Histórico completo de clientes." : "Somente os últimos sete dias."} {total} registro(s).</p></div>
++        {isBoss && <div className="admin-actions">
++          <button className="outline-button" onClick={() => { setShowUsers(v => !v); setShowTypes(false); }}><UserCog size={16}/> Usuários</button>
++          <button className="outline-button" onClick={() => { setShowTypes(v => !v); setShowUsers(false); }}><Plus size={16}/> Documentos</button>
++        </div>}
++      </div>
+       <div className="search-box"><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar por nome ou telefone"/></div>
+-      {error && <div className="error-banner">{error}</div>}
+-      <div className="request-list">{items.map(item => <button className="request-row" key={item.id} onClick={() => openRequest(item.id)}>
+-        <span className="avatar">{item.fullName.slice(0,1).toUpperCase()}</span><span className="request-main"><b>{item.fullName}</b><small>{item.phone} · {item.documents.length} documento(s)</small></span><span className={`status-pill ${item.status.toLowerCase()}`}>{statusLabels[item.status]}</span><ExternalLink size={16}/>
+-      </button>)}{!items.length && <div className="empty-state">Nenhuma solicitação encontrada.</div>}</div>
++      <div className="request-list">
++        {items.map(item => <button className="request-row" key={item.id} onClick={() => openRequest(item.id)}>
++          <span className="avatar">{item.fullName.slice(0,1).toUpperCase()}</span>
++          <span className="request-main"><b>{item.fullName}</b><small>{item.phone} · {item.documents.length} documento(s) · {new Date(item.receivedAt).toLocaleDateString("pt-BR")}</small></span>
++          <span className={`status-pill ${item.status.toLowerCase()}`}>{statusLabels[item.status]}</span><ExternalLink size={16}/>
++        </button>)}
++        {!items.length && <div className="empty-state">Nenhuma solicitação encontrada neste período.</div>}
++      </div>
++      <div className="pagination">
++        <span>{total} registro(s) · Página {page} de {pages}</span>
++        <div>
++          <button className="icon-button" disabled={page <= 1} onClick={() => setPage(v => Math.max(1, v - 1))}><ChevronLeft/></button>
++          <button className="icon-button" disabled={page >= pages} onClick={() => setPage(v => Math.min(pages, v + 1))}><ChevronRight/></button>
++        </div>
++      </div>
+     </section>
+-    {showTypes && <section className="requests-panel type-panel"><div className="panel-heading"><h2>Tipos de documentos</h2><button className="icon-button" onClick={() => setShowTypes(false)}><X/></button></div><div className="type-add"><input value={newType} onChange={e => setNewType(e.target.value)} placeholder="Nome do novo documento"/><button className="primary-button" onClick={addType}>Adicionar</button></div>{types.map(t => <div className="type-row" key={t.id}><span>{t.name}</span><small>{t.active ? "Ativo" : "Inativo"} · {t.required ? "Obrigatório" : "Opcional"}</small></div>)}</section>}
+-    {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}><section className="detail-modal" onClick={e => e.stopPropagation()}><div className="modal-head"><div><span className="eyebrow">DETALHES DA SOLICITAÇÃO</span><h2>{selected.fullName}</h2></div><button className="icon-button" onClick={() => setSelected(null)}><X/></button></div><p>{selected.phone}</p><div className="detail-meta"><span>Recebido: {new Date(selected.receivedAt).toLocaleString("pt-BR")}</span><span>Prazo: {new Date(selected.contactDueAt).toLocaleString("pt-BR")}</span></div><h3>Documentos enviados</h3>{selected.documents.map(d => <a className="file-link" key={d.id} href={d.viewUrl} target="_blank" rel="noreferrer"><FileText size={18}/><span><b>{d.name}</b><small>{d.originalName}</small></span><ExternalLink size={16}/></a>)}<label className="field-label">Atualizar situação<select value={selected.status} onChange={e => changeStatus(e.target.value as RequestStatus)}>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><p className="secure-note">Os links dos documentos expiram após 3 minutos.</p></section></div>}
++
++    {showUsers && isBoss && <section className="requests-panel type-panel">
++      <div className="panel-heading"><div><h2><UserPlus size={18}/> Criar usuário operador</h2><p>Somente o usuário-chefe pode criar e bloquear contas.</p></div><button className="icon-button" onClick={() => setShowUsers(false)}><X/></button></div>
++      <form className="user-form-grid" onSubmit={createUser}>
++        <label className="field-label">Nome completo<input value={userForm.name} onChange={e => setUserForm(v => ({ ...v, name: e.target.value }))} required minLength={2}/></label>
++        <label className="field-label">E-mail de acesso<input type="email" value={userForm.email} onChange={e => setUserForm(v => ({ ...v, email: e.target.value }))} required/></label>
++        <label className="field-label">Telefone com DDD<input value={userForm.phone} onChange={e => setUserForm(v => ({ ...v, phone: e.target.value }))} placeholder="+5583999999999" required/></label>
++        <label className="field-label">Senha inicial (mínimo 12 caracteres)<input type="password" minLength={12} value={userForm.password} onChange={e => setUserForm(v => ({ ...v, password: e.target.value }))} required autoComplete="new-password"/></label>
++        <button className="primary-button full"><Plus size={16}/> Criar conta de operador</button>
++      </form>
++      <h3 className="subsection-title">Contas cadastradas</h3>
++      {users.map(user => <div className="admin-user-row" key={user.id}>
++        <div className="admin-user-avatar"><Users size={17}/></div>
++        <div className="admin-user-info"><b>{user.name}</b><small>{user.email} · {user.phone}</small><small>{user.phoneVerifiedAt ? "Telefone verificado" : "Telefone será verificado no primeiro login"}</small></div>
++        <span className={`user-state ${user.active ? "active" : "inactive"}`}>{user.active ? "Ativo" : "Bloqueado"}</span>
++        <button className="outline-button" disabled={user.role === "BOSS"} onClick={() => toggleUser(user)}>{user.active ? "Bloquear" : "Ativar"}</button>
++      </div>)}
++    </section>}
++
++    {showTypes && isBoss && <section className="requests-panel type-panel">
++      <div className="panel-heading"><h2>Tipos de documentos</h2><button className="icon-button" onClick={() => setShowTypes(false)}><X/></button></div>
++      <div className="type-add"><input value={newType} onChange={e => setNewType(e.target.value)} placeholder="Nome do novo documento"/><button className="primary-button" onClick={addType}>Adicionar</button></div>
++      {types.map(t => <div className="type-row" key={t.id}><span>{t.name}</span><small>{t.active ? "Ativo" : "Inativo"} · {t.required ? "Obrigatório" : "Opcional"}</small></div>)}
++    </section>}
++
++    {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}>
++      <section className="detail-modal" onClick={e => e.stopPropagation()}>
++        <div className="modal-head"><div><span className="eyebrow">DETALHES DA SOLICITAÇÃO</span><h2>{selected.fullName}</h2></div><button className="icon-button" onClick={() => setSelected(null)}><X/></button></div>
++        <p>{selected.phone}</p>
++        <div className="detail-meta"><span>Recebido: {new Date(selected.receivedAt).toLocaleString("pt-BR")}</span><span>Prazo: {new Date(selected.contactDueAt).toLocaleString("pt-BR")}</span></div>
++        <h3>Documentos enviados</h3>
++        {selected.documents.map(d => <a className="file-link" key={d.id} href={d.viewUrl} target="_blank" rel="noreferrer"><FileText size={18}/><span><b>{d.name}</b><small>{d.originalName}</small></span><ExternalLink size={16}/></a>)}
++        <label className="field-label">Atualizar situação
++          <select value={selected.status} onChange={e => changeStatus(e.target.value as RequestStatus)}>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
++        </label>
++        <p className="secure-note">Os links dos documentos expiram após 3 minutos. O servidor valida novamente a permissão antes de emitir cada link.</p>
++      </section>
++    </div>}
+   </main>;
+ }
+ 
+--- a/frontend/src/pages/AdminLogin.tsx
++++ b/frontend/src/pages/AdminLogin.tsx
+@@ -1,31 +1,103 @@
+ import { useState } from "react";
+ import { useNavigate } from "react-router-dom";
+-import { LockKeyhole } from "lucide-react";
++import { LockKeyhole, ShieldCheck, ArrowLeft } from "lucide-react";
+ import Brand from "../components/Brand";
+ import { api } from "../api";
++
++type LoginChallenge = {
++  requiresPhoneVerification: true;
++  challengeId: string;
++  maskedPhone: string;
++  message: string;
++};
+ 
+ export default function AdminLogin() {
+   const [email, setEmail] = useState("");
+   const [password, setPassword] = useState("");
++  const [code, setCode] = useState("");
++  const [challenge, setChallenge] = useState<LoginChallenge | null>(null);
+   const [error, setError] = useState("");
++  const [info, setInfo] = useState("");
+   const [loading, setLoading] = useState(false);
+   const navigate = useNavigate();
+ 
+   async function login(e: React.FormEvent) {
+-    e.preventDefault(); setLoading(true); setError("");
++    e.preventDefault();
++    setLoading(true); setError(""); setInfo("");
+     try {
+-      const data = await api<{ token: string; admin: { name: string } }>("/admin/login", {
++      const data = await api<LoginChallenge>("/admin/login", {
+         method: "POST", body: JSON.stringify({ email, password })
+       });
++      setChallenge(data);
++      setInfo(data.message);
++    } catch (e: any) { setError(e.message); }
++    finally { setLoading(false); }
++  }
++
++  async function verify(e: React.FormEvent) {
++    e.preventDefault();
++    if (!challenge) return;
++    setLoading(true); setError(""); setInfo("");
++    try {
++      const data = await api<{ token: string; admin: { id: string; name: string; email: string; role: "BOSS" | "STAFF"; mustChangePassword: boolean } }>(
++        "/admin/login/verify-phone",
++        { method: "POST", body: JSON.stringify({ challengeId: challenge.challengeId, code }) }
++      );
+       sessionStorage.setItem("adminToken", data.token);
++      sessionStorage.setItem("adminId", data.admin.id);
+       sessionStorage.setItem("adminName", data.admin.name);
++      sessionStorage.setItem("adminEmail", data.admin.email);
++      sessionStorage.setItem("adminRole", data.admin.role);
++      sessionStorage.setItem("adminMustChangePassword", String(data.admin.mustChangePassword));
+       navigate("/admin/painel");
+     } catch (e: any) { setError(e.message); }
+     finally { setLoading(false); }
+   }
+ 
+-  return <main className="admin-login-shell"><div className="admin-login-card"><Brand/><div className="admin-lock"><LockKeyhole/></div><h1>Acesso administrativo</h1><p>Entre para acompanhar as solicitações recebidas.</p>
+-    <form onSubmit={login}><label className="field-label">E-mail<input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username"/></label><label className="field-label">Senha<input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password"/></label>
+-      {error && <div className="error-banner">{error}</div>}<button className="primary-button full" disabled={loading}>{loading ? "Entrando..." : "Entrar"}</button>
+-    </form><a href="/" className="back-link">Voltar ao aplicativo</a></div></main>;
++  async function resend() {
++    if (!challenge) return;
++    setLoading(true); setError(""); setInfo("");
++    try {
++      const result = await api<{ message: string }>("/admin/login/resend-code", {
++        method: "POST", body: JSON.stringify({ challengeId: challenge.challengeId })
++      });
++      setInfo(result.message);
++    } catch (e: any) { setError(e.message); }
++    finally { setLoading(false); }
++  }
++
++  return <main className="admin-login-shell">
++    <div className="admin-login-card">
++      <Brand/>
++      <div className="admin-lock">{challenge ? <ShieldCheck/> : <LockKeyhole/>}</div>
++      <h1>{challenge ? "Verifique seu telefone" : "Acesso administrativo"}</h1>
++      <p>{challenge
++        ? `Enviamos um código de seis dígitos para ${challenge.maskedPhone}.`
++        : "Entre com seu e-mail e senha para acessar o painel."}</p>
++
++      {!challenge ? <form onSubmit={login}>
++        <label className="field-label">E-mail
++          <input type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username"/>
++        </label>
++        <label className="field-label">Senha
++          <input type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password"/>
++        </label>
++        {error && <div className="error-banner">{error}</div>}
++        <button className="primary-button full" disabled={loading}>{loading ? "Verificando..." : "Continuar"}</button>
++      </form> : <form onSubmit={verify}>
++        <label className="field-label">Código de verificação
++          <input type="text" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
++            placeholder="000000" inputMode="numeric" autoComplete="one-time-code" maxLength={6} required/>
++        </label>
++        {info && <div className="success-detail"><ShieldCheck size={16}/>{info}</div>}
++        {error && <div className="error-banner">{error}</div>}
++        <button className="primary-button full" disabled={loading || code.length !== 6}>{loading ? "Validando..." : "Confirmar código"}</button>
++        <button type="button" className="outline-button full" disabled={loading} onClick={resend} style={{marginTop:10}}>Reenviar código</button>
++        <button type="button" className="back-link challenge-back" onClick={() => { setChallenge(null); setCode(""); setError(""); setInfo(""); }}>
++          <ArrowLeft size={14}/> Voltar ao login
++        </button>
++      </form>}
++      {!challenge && <a href="/" className="back-link">Voltar ao aplicativo</a>}
++    </div>
++  </main>;
+ }
+--- a/frontend/src/pages/Simulation.tsx
++++ b/frontend/src/pages/Simulation.tsx
+@@ -72,22 +72,58 @@
+     if (missing.length) return setError(`Faltam documentos: ${missing.map(m => m.name).join(", ")}.`);
+     setLoading(true);
+     try {
+-      const form = new FormData();
+-      form.append("fullName", name);
+-      form.append("phone", phone);
+-      form.append("privacyAccepted", "true");
+-      form.append("privacyVersion", import.meta.env.VITE_PRIVACY_VERSION || "v1");
+-      const meta: Array<{ fieldName: string; documentTypeId: string }> = [];
+-      Object.values(picked).forEach((item, index) => {
+-        const fieldName = `document_${index}`;
+-        form.append("documents", item.file, item.file.name);
+-        meta.push({ fieldName, documentTypeId: item.type.id });
++      const selectedFiles = Object.values(picked);
++      const prepared = await api<{
++        uploadSessionId: string;
++        expiresInMinutes: number;
++        uploads: Array<{
++          documentTypeId: string;
++          originalName: string;
++          mimeType: string;
++          sizeBytes: number;
++          uploadUrl: string;
++        }>;
++      }>("/public/uploads/prepare", {
++        method: "POST",
++        body: JSON.stringify({
++          fullName: name,
++          phone,
++          privacyAccepted: true,
++          privacyVersion: import.meta.env.VITE_PRIVACY_VERSION || "v1",
++          documents: selectedFiles.map(item => ({
++            documentTypeId: item.type.id,
++            originalName: item.file.name,
++            mimeType: item.file.type,
++            sizeBytes: item.file.size
++          }))
++        })
+       });
+-      form.append("documentMeta", JSON.stringify(meta));
+-      await api("/public/requests", { method: "POST", body: form });
++
++      // O arquivo é enviado diretamente ao R2; o backend não mantém 50 uploads em memória.
++      const uploadsByType = new Map(prepared.uploads.map(upload => [upload.documentTypeId, upload]));
++      const uploadResults = await Promise.allSettled(selectedFiles.map(async item => {
++        const upload = uploadsByType.get(item.type.id);
++        if (!upload) throw new Error(`Não foi possível preparar o envio de ${item.type.name}.`);
++        const response = await fetch(upload.uploadUrl, {
++          method: "PUT",
++          headers: { "Content-Type": upload.mimeType },
++          body: item.file
++        });
++        if (!response.ok) throw new Error(`Falha ao enviar ${item.type.name}. Confira sua conexão e tente novamente.`);
++      }));
++      const failedUpload = uploadResults.find(result => result.status === "rejected");
++      if (failedUpload?.status === "rejected") throw failedUpload.reason;
++
++      await api("/public/requests/complete", {
++        method: "POST",
++        body: JSON.stringify({ uploadSessionId: prepared.uploadSessionId })
++      });
+       setDone(true);
+-    } catch (e: any) { setError(e.message); }
+-    finally { setLoading(false); }
++    } catch (e: any) {
++      setError(e.message || "Não foi possível concluir o envio. Tente novamente.");
++    } finally {
++      setLoading(false);
++    }
+   }
+ 
+   if (done) return <main className="flow-shell"><section className="success-card">
+@@ -134,7 +170,7 @@
+       <div className="review-card"><div><UserRound/><span><small>Nome</small><b>{name}</b></span></div><div><span className="review-spacer"/><span><small>Telefone</small><b>{phone}</b></span></div></div>
+       <div className="review-card">{Object.values(picked).map(item => <div key={item.type.id}><FileText/><span><small>Documento</small><b>{item.type.name}</b></span><Check className="review-check"/></div>)}</div>
+       <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e a equipe terá até 48 horas para entrar em contato.</div>
+-      <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos..." : "Enviar documentação"} <ArrowIcon/></button>
++      <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos ao ambiente seguro..." : "Enviar documentação"} <ArrowIcon/></button>
+     </section>}
+     {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}>Fechar</button></div>}
+     <footer className="flow-footer">Seus dados são tratados conforme o aviso de privacidade.</footer>
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -316,3 +316,43 @@
+ @media (prefers-reduced-motion: reduce) {
+   .home-action .home-cta { animation: none; transition: none; }
+ }
++
++
++/* Gestão de contas e autenticação em duas etapas */
++.admin-actions{display:flex;gap:8px;flex-wrap:wrap}
++.admin-actions .outline-button{display:flex;align-items:center;gap:6px}
++.challenge-back{display:flex;align-items:center;justify-content:center;gap:6px;border:0;background:transparent;width:100%;cursor:pointer}
++.success-detail button{margin-left:auto;border:0;background:transparent;color:inherit;font-weight:700;cursor:pointer}
++.scope-notice{display:flex;align-items:center;gap:9px;background:#eef5fb;border:1px solid #dce9f5;color:#48627e;border-radius:12px;padding:12px 15px;font-size:11px;margin:0 0 18px}
++.scope-notice svg{flex-shrink:0;color:#4b8b78}
++.security-panel{border-color:#e9dfca;background:#fffdf8}
++.security-panel .panel-heading h2{display:flex;align-items:center;gap:8px}
++.user-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px;margin-top:10px}
++.user-form-grid .field-label{margin:10px 0}
++.user-form-grid .primary-button{grid-column:1/-1;margin-top:10px}
++.subsection-title{font:800 13px Manrope;color:#263653;margin:25px 0 10px}
++.admin-user-row{display:flex;align-items:center;gap:11px;padding:13px 0;border-top:1px solid #edf0f4}
++.admin-user-avatar{width:36px;height:36px;border-radius:11px;background:#edf2f8;color:#496184;display:grid;place-items:center;flex-shrink:0}
++.admin-user-info{flex:1;min-width:0}
++.admin-user-info b,.admin-user-info small{display:block}
++.admin-user-info b{font-size:12px;color:#263653}
++.admin-user-info small{font-size:10px;color:#8a95a7;margin-top:3px;overflow-wrap:anywhere}
++.user-state{font-size:9px;font-weight:700;padding:6px 8px;border-radius:30px;white-space:nowrap}
++.user-state.active{background:#e6f5ee;color:#268466}
++.user-state.inactive{background:#fff0ef;color:#a84d48}
++.admin-user-row .outline-button{font-size:10px;padding:8px 10px;white-space:nowrap}
++.pagination{display:flex;align-items:center;justify-content:space-between;padding-top:15px;border-top:1px solid #edf0f4;color:#8994a5;font-size:10px}
++.pagination>div{display:flex;gap:7px}
++.pagination .icon-button{width:34px;height:34px}
++.pagination .icon-button:disabled{opacity:.4;cursor:not-allowed}
++@media(max-width:600px){
++  .admin-actions{width:100%;margin-top:12px}
++  .admin-actions .outline-button{flex:1;justify-content:center}
++  .user-form-grid{grid-template-columns:1fr}
++  .user-form-grid .primary-button{grid-column:auto}
++  .admin-user-row{flex-wrap:wrap}
++  .admin-user-info{min-width:calc(100% - 55px);flex-basis:calc(100% - 55px)}
++  .admin-user-row .user-state{margin-left:47px}
++  .admin-user-row .outline-button{margin-left:auto}
++  .pagination{gap:10px}
++}
+--- /dev/null
++++ b/backend/.env.example
+@@ -0,0 +1,29 @@
++NODE_ENV=development
++PORT=3333
++DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DATABASE
++DATABASE_SSL=false
++DB_POOL_MAX=10
++JWT_SECRET=COLOQUE_UM_SEGREDO_ALEATORIO_COM_PELO_MENOS_32_CARACTERES
++JWT_SESSION_HOURS=8
++CORS_ORIGIN=http://localhost:5173
++MAX_FILE_SIZE_MB=12
++UPLOAD_SESSION_MINUTES=30
++
++# Cloudflare R2 / S3 privado
++S3_ENDPOINT=https://ACCOUNT_ID.r2.cloudflarestorage.com
++S3_REGION=auto
++S3_BUCKET=consorcio-documentos
++S3_ACCESS_KEY_ID=
++S3_SECRET_ACCESS_KEY=
++S3_FORCE_PATH_STYLE=true
++
++# Twilio SMS: obrigatório em produção para verificação do telefone
++TWILIO_ACCOUNT_SID=
++TWILIO_AUTH_TOKEN=
++TWILIO_FROM_NUMBER=
++
++# Usadas apenas pelo script inicial npm run admin:create
++ADMIN_NAME=
++ADMIN_EMAIL=
++ADMIN_PASSWORD=
++ADMIN_PHONE=
+--- /dev/null
++++ b/backend/src/lib/sms.ts
+@@ -0,0 +1,34 @@
++import { env, smsConfigured } from "./env.js";
++
++export async function sendLoginCode(phone: string, code: string) {
++  if (!smsConfigured) {
++    if (env.NODE_ENV !== "production") {
++      console.info(`[DEV OTP] Código de acesso para ${phone}: ${code}`);
++      return;
++    }
++    throw new Error("Verificação por SMS não configurada. Configure as credenciais do Twilio.");
++  }
++
++  const account = env.TWILIO_ACCOUNT_SID!;
++  const auth = Buffer.from(`${account}:${env.TWILIO_AUTH_TOKEN!}`).toString("base64");
++  const body = new URLSearchParams({
++    To: phone,
++    From: env.TWILIO_FROM_NUMBER!,
++    Body: `Seu código de acesso ao painel do Consórcio é ${code}. Ele expira em 5 minutos. Não compartilhe este código.`
++  });
++
++  const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${account}/Messages.json`, {
++    method: "POST",
++    headers: {
++      Authorization: `Basic ${auth}`,
++      "Content-Type": "application/x-www-form-urlencoded"
++    },
++    body
++  });
++
++  if (!response.ok) {
++    const detail = await response.text().catch(() => "");
++    console.error("Falha no envio do SMS pelo Twilio:", response.status, detail.slice(0, 500));
++    throw new Error("Não foi possível enviar o código por SMS. Verifique o telefone ou tente novamente.");
++  }
++}
+--- /dev/null
++++ b/backend/src/promote-boss.js
+@@ -0,0 +1,36 @@
++import "dotenv/config";
++import readline from "node:readline/promises";
++import { stdin as input, stdout as output } from "node:process";
++import { initDb, query, closeDb } from "./db.js";
++
++const rl = readline.createInterface({ input, output });
++function normalizePhone(value) {
++  const digits = value.replace(/\D/g, "");
++  if (digits.length === 11) return `+55${digits}`;
++  if (digits.length === 13 && digits.startsWith("55")) return `+${digits}`;
++  if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
++  throw new Error("Informe o telefone no formato +5583999999999.");
++}
++
++try {
++  await initDb();
++  const email = (await rl.question("E-mail da conta que será o usuário-chefe: ")).trim().toLowerCase();
++  const phone = normalizePhone((await rl.question("Telefone com código do país (+5583999999999): ")).trim());
++  const account = await query(`SELECT id,email FROM admins WHERE email=$1 LIMIT 1`, [email]);
++  if (!account.rowCount) throw new Error("Não existe uma conta com esse e-mail. Crie a conta primeiro.");
++  const otherBoss = await query(`SELECT id,email FROM admins WHERE role='BOSS' AND id<>$1 LIMIT 1`, [account.rows[0].id]);
++  if (otherBoss.rowCount) throw new Error(`Já existe um usuário-chefe (${otherBoss.rows[0].email}). Nenhuma alteração foi feita.`);
++  await query(`
++    UPDATE admins SET role='BOSS',phone=$1,"phoneVerifiedAt"=NULL,active=TRUE,
++      "tokenVersion"="tokenVersion"+1,"updatedAt"=NOW()
++    WHERE id=$2
++  `, [phone, account.rows[0].id]);
++  await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [account.rows[0].id]);
++  console.log("Conta promovida a usuário-chefe. O telefone será verificado por SMS no próximo login.");
++} catch (error) {
++  console.error("Não foi possível promover o usuário-chefe:", error);
++  process.exitCode = 1;
++} finally {
++  rl.close();
++  await closeDb();
++}
