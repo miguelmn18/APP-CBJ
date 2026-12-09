@@ -47,8 +47,9 @@ adminRouter.post("/login", async (req, res, next) => {
       return res.status(401).json({ message: "E-mail ou senha incorretos." });
     }
 
-    // A confirmação por SMS foi desativada temporariamente.
-    // A sessão continua vinculada ao banco, com expiração e revogação.
+    // VERIFICAÇÃO POR CÓDIGO/SMS DESATIVADA.
+    // O acesso é validado por e-mail e senha; a sessão continua vinculada
+    // ao banco, com expiração, controle de versão e possibilidade de revogação.
     const sessionId = randomUUID();
     const expiresAt = new Date(Date.now() + env.JWT_SESSION_HOURS * 60 * 60 * 1000);
 
