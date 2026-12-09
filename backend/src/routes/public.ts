@@ -20,6 +20,7 @@ const prepareSchema = z.object({
   phone: z.string().trim().min(10).max(20),
   privacyAccepted: z.literal(true),
   privacyVersion: z.string().max(30).optional(),
+  analyticsSessionId: z.string().uuid().optional(),
   documents: z.array(z.object({
     documentTypeId: z.string().min(1).max(100),
     originalName: z.string().trim().min(1).max(180),
@@ -33,6 +34,31 @@ publicRouter.get("/document-types", async (_req, res, next) => {
     const result = await query(`SELECT id,name,description,required FROM document_types WHERE active=TRUE ORDER BY "sortOrder" ASC`);
     res.json(result.rows);
   } catch (e) { next(e); }
+});
+
+
+// Registra eventos anônimos do funil. Não coleta nome, telefone, IP ou documentos.
+publicRouter.post("/analytics/event", async (req, res, next) => {
+  try {
+    const parsed = z.object({
+      sessionId: z.string().uuid(),
+      event: z.enum(["ENTRY", "DOCUMENTS_STARTED"])
+    }).safeParse(req.body);
+
+    if (!parsed.success) {
+      return res.status(400).json({ message: "Evento de acompanhamento inválido." });
+    }
+
+    await query(`
+      INSERT INTO public_funnel_events (id,"sessionId",event)
+      VALUES ($1,$2,$3)
+      ON CONFLICT ("sessionId",event) DO NOTHING
+    `, [randomUUID(), parsed.data.sessionId, parsed.data.event]);
+
+    res.status(202).json({ recorded: true });
+  } catch (e) {
+    next(e);
+  }
 });
 
 // Cria uma sessão temporária e URLs assinadas. Os arquivos vão direto do navegador para o R2.
@@ -80,6 +106,7 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       phone,
       privacyAccepted: true,
       privacyVersion: parsed.data.privacyVersion || "v1",
+      analyticsSessionId: parsed.data.analyticsSessionId || null,
       documents: docs
     };
 
@@ -119,7 +146,8 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
 
     const payload = session.payload as {
       requestId: string; fullName: string; phone: string; privacyAccepted: boolean;
-      privacyVersion: string; documents: Array<{ id: string; typeId: string; key: string; originalName: string; mimeType: string; sizeBytes: number }>
+      privacyVersion: string; analyticsSessionId?: string | null;
+      documents: Array<{ id: string; typeId: string; key: string; originalName: string; mimeType: string; sizeBytes: number }>
     };
 
     const objects = await Promise.all(payload.documents.map(async doc => ({
@@ -143,6 +171,13 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
          VALUES ($1,$2,$3,$4,$5,$6,$7)`,
         [doc.id, payload.requestId, doc.typeId, doc.key, doc.originalName, doc.mimeType, doc.sizeBytes]
       );
+    }
+    if (payload.analyticsSessionId) {
+      await client.query(`
+        INSERT INTO public_funnel_events (id,"sessionId",event)
+        VALUES ($1,$2,'COMPLETED')
+        ON CONFLICT ("sessionId",event) DO NOTHING
+      `, [randomUUID(), payload.analyticsSessionId]);
     }
     await client.query(`DELETE FROM customer_upload_sessions WHERE id=$1`, [input.data.uploadSessionId]);
     await client.query("COMMIT");

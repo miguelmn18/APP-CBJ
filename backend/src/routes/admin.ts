@@ -1,11 +1,10 @@
 import { Router } from "express";
-import { randomUUID, randomInt, createHmac, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { query } from "../db.js";
 import { env } from "../lib/env.js";
-import { sendLoginCode } from "../lib/sms.js";
 import { requireAdmin, requireBoss, type AdminRequest } from "../middleware/auth.js";
 import { getPrivateFileUrl } from "../lib/storage.js";
 
@@ -19,25 +18,6 @@ function normalizePhone(value: string) {
   if (value.trim().startsWith("+") && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
   throw new Error("Informe o telefone com DDD e código do país. Exemplo: +5583999999999.");
 }
-function hashCode(challengeId: string, code: string) {
-  return createHmac("sha256", env.JWT_SECRET).update(`${challengeId}:${code}`).digest("hex");
-}
-async function issuePhoneCode(admin: { id: string; phone: string }, challengeId: string) {
-  const recent = await query(`
-    SELECT COUNT(*)::int AS total FROM admin_phone_verifications
-    WHERE "adminId"=$1 AND "createdAt">NOW()-INTERVAL '10 minutes'
-  `, [admin.id]);
-  if (recent.rows[0].total >= 3) {
-    throw new Error("Limite de códigos atingido. Aguarde 10 minutos antes de tentar novamente.");
-  }
-  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-  await query(`INSERT INTO admin_phone_verifications (id,"adminId","codeHash","expiresAt",attempts,"consumedAt","createdAt")
-    VALUES ($1,$2,$3,NOW()+INTERVAL '5 minutes',0,NULL,NOW())
-    ON CONFLICT (id) DO UPDATE SET "codeHash"=EXCLUDED."codeHash",
-      "expiresAt"=EXCLUDED."expiresAt",attempts=0,"consumedAt"=NULL,"createdAt"=NOW()`,
-    [challengeId, admin.id, hashCode(challengeId, code)]);
-  await sendLoginCode(admin.phone, code);
-}
 function isBoss(req: AdminRequest) { return req.admin?.role === "BOSS"; }
 function requestScope(req: AdminRequest) {
   return isBoss(req) ? "" : `r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
@@ -45,104 +25,65 @@ function requestScope(req: AdminRequest) {
 
 adminRouter.post("/login", async (req, res, next) => {
   try {
-    const input = z.object({ email: z.string().email(), password: z.string().min(8) }).safeParse(req.body);
-    if (!input.success) return res.status(400).json({ message: "Informe e-mail e senha válidos." });
+    const input = z.object({
+      email: z.string().email(),
+      password: z.string().min(8)
+    }).safeParse(req.body);
+
+    if (!input.success) {
+      return res.status(400).json({ message: "Informe e-mail e senha válidos." });
+    }
+
     const result = await query(`
-      SELECT id,email,name,active,"passwordHash",phone,role
-      FROM admins WHERE email=$1 LIMIT 1
+      SELECT id,email,name,active,"passwordHash",role,"tokenVersion","mustChangePassword"
+      FROM admins
+      WHERE email=$1
+      LIMIT 1
     `, [input.data.email.toLowerCase()]);
+
     const admin = result.rows[0];
+
     if (!admin || !admin.active || !(await bcrypt.compare(input.data.password, admin.passwordHash))) {
       return res.status(401).json({ message: "E-mail ou senha incorretos." });
     }
-    if (!admin.phone) return res.status(403).json({ message: "Esta conta ainda não possui telefone cadastrado. Solicite ao usuário-chefe a atualização do cadastro." });
 
-    const challengeId = randomUUID();
-    try {
-      await issuePhoneCode({ id: admin.id, phone: admin.phone }, challengeId);
-    } catch (error: any) {
-      if (error.message?.startsWith("Limite de códigos")) return res.status(429).json({ message: error.message });
-      throw error;
-    }
-    res.json({
-      requiresPhoneVerification: true,
-      challengeId,
-      maskedPhone: `${admin.phone.slice(0, 4)}••••${admin.phone.slice(-4)}`,
-      message: "Enviamos um código de verificação para o telefone cadastrado."
-    });
-  } catch (e) { next(e); }
-});
-
-adminRouter.post("/login/verify-phone", async (req, res, next) => {
-  try {
-    const input = z.object({ challengeId: z.string().uuid(), code: z.string().regex(/^\d{6}$/) }).safeParse(req.body);
-    if (!input.success) return res.status(400).json({ message: "Informe o código de seis dígitos." });
-
-    const result = await query(`
-      SELECT v.id,v."codeHash",v.attempts,v."expiresAt",v."consumedAt",
-        a.id AS "adminId",a.email,a.name,a.role,a."tokenVersion",a.active,a.phone,a."mustChangePassword"
-      FROM admin_phone_verifications v
-      JOIN admins a ON a.id=v."adminId"
-      WHERE v.id=$1 LIMIT 1
-    `, [input.data.challengeId]);
-    const row = result.rows[0];
-    if (!row || !row.active || row.consumedAt || new Date(row.expiresAt).getTime() < Date.now()) {
-      return res.status(400).json({ message: "Código expirado ou inválido. Faça login novamente." });
-    }
-    if (row.attempts >= 5) return res.status(429).json({ message: "Limite de tentativas excedido. Faça login novamente." });
-
-    const expected = Buffer.from(row.codeHash, "hex");
-    const actual = Buffer.from(hashCode(input.data.challengeId, input.data.code), "hex");
-    const valid = expected.length === actual.length && timingSafeEqual(expected, actual);
-    if (!valid) {
-      await query(`UPDATE admin_phone_verifications SET attempts=attempts+1 WHERE id=$1`, [input.data.challengeId]);
-      return res.status(401).json({ message: "Código incorreto. Confira o SMS e tente novamente." });
-    }
-
-    await query(`UPDATE admin_phone_verifications SET "consumedAt"=NOW() WHERE id=$1`, [input.data.challengeId]);
-    await query(`UPDATE admins SET "phoneVerifiedAt"=COALESCE("phoneVerifiedAt",NOW()),"updatedAt"=NOW() WHERE id=$1`, [row.adminId]);
-
+    // A confirmação por SMS foi desativada temporariamente.
+    // A sessão continua vinculada ao banco, com expiração e revogação.
     const sessionId = randomUUID();
     const expiresAt = new Date(Date.now() + env.JWT_SESSION_HOURS * 60 * 60 * 1000);
+
     await query(`
       INSERT INTO admin_sessions (id,"adminId","tokenVersion","expiresAt")
       VALUES ($1,$2,$3,$4)
-    `, [sessionId, row.adminId, row.tokenVersion, expiresAt]);
+    `, [sessionId, admin.id, admin.tokenVersion, expiresAt]);
 
     const token = jwt.sign({
-      email: row.email, role: row.role, sid: sessionId, ver: row.tokenVersion
+      email: admin.email,
+      role: admin.role,
+      sid: sessionId,
+      ver: admin.tokenVersion
     }, env.JWT_SECRET, {
-      subject: row.adminId,
+      subject: admin.id,
       expiresIn: `${env.JWT_SESSION_HOURS}h`
     });
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGIN',$3)`,
-      [randomUUID(), row.adminId, sessionId]);
+
+    await query(
+      `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId")
+       VALUES ($1,$2,'LOGIN',$3)`,
+      [randomUUID(), admin.id, sessionId]
+    );
 
     res.json({
       token,
       admin: {
-        id: row.adminId, name: row.name, email: row.email, role: row.role,
-        mustChangePassword: row.mustChangePassword ?? false
+        id: admin.id,
+        name: admin.name,
+        email: admin.email,
+        role: admin.role,
+        mustChangePassword: admin.mustChangePassword ?? false
       }
     });
-  } catch (e) { next(e); }
-});
-
-adminRouter.post("/login/resend-code", async (req, res, next) => {
-  try {
-    const input = z.object({ challengeId: z.string().uuid() }).safeParse(req.body);
-    if (!input.success) return res.status(400).json({ message: "Solicitação inválida." });
-    const result = await query(`
-      SELECT v."adminId",a.phone,a.active
-      FROM admin_phone_verifications v JOIN admins a ON a.id=v."adminId"
-      WHERE v.id=$1 AND v."consumedAt" IS NULL AND v."expiresAt">NOW()
-    `, [input.data.challengeId]);
-    const row = result.rows[0];
-    if (!row || !row.active) return res.status(400).json({ message: "Solicitação expirada. Faça login novamente." });
-    await issuePhoneCode({ id: row.adminId, phone: row.phone }, input.data.challengeId);
-    res.json({ message: "Um novo código foi enviado." });
-  } catch (e: any) {
-    if (e.message?.startsWith("Limite de códigos")) return res.status(429).json({ message: e.message });
+  } catch (e) {
     next(e);
   }
 });
@@ -203,6 +144,36 @@ adminRouter.get("/dashboard", async (req: AdminRequest, res, next) => {
     res.json({ ...result.rows[0], documents: docs.rows[0].documents, role: req.admin!.role,
       scope: isBoss(req) ? "ALL" : "LAST_168_HOURS" });
   } catch (e) { next(e); }
+});
+
+
+// Métricas do funil público: acesso exclusivo ao usuário-chefe (BOSS).
+adminRouter.get("/analytics/funnel", requireBoss, async (_req, res, next) => {
+  try {
+    const totals = await query(`
+      SELECT
+        COUNT(*) FILTER (WHERE event='ENTRY')::int AS entries,
+        COUNT(*) FILTER (WHERE event='DOCUMENTS_STARTED')::int AS "documentsStarted",
+        COUNT(*) FILTER (WHERE event='COMPLETED')::int AS completed
+      FROM public_funnel_events
+    `);
+
+    const daily = await query(`
+      SELECT
+        TO_CHAR(DATE_TRUNC('day',"createdAt"),'YYYY-MM-DD') AS day,
+        COUNT(*) FILTER (WHERE event='ENTRY')::int AS entries,
+        COUNT(*) FILTER (WHERE event='DOCUMENTS_STARTED')::int AS "documentsStarted",
+        COUNT(*) FILTER (WHERE event='COMPLETED')::int AS completed
+      FROM public_funnel_events
+      WHERE "createdAt" >= NOW() - INTERVAL '30 days'
+      GROUP BY DATE_TRUNC('day',"createdAt")
+      ORDER BY DATE_TRUNC('day',"createdAt") DESC
+    `);
+
+    res.json({ ...totals.rows[0], daily: daily.rows });
+  } catch (e) {
+    next(e);
+  }
 });
 
 adminRouter.get("/requests", async (req: AdminRequest, res, next) => {

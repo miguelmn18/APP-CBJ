@@ -10,25 +10,42 @@ import { publicRouter } from "./routes/public.js";
 import { adminRouter } from "./routes/admin.js";
 
 const app = express();
+
+/**
+ * Railway encaminha as requisições por um proxy.
+ * Mantemos um salto de proxy confiável para que req.ip identifique
+ * o IP encaminhado pelo proxy, sem confiar indiscriminadamente em todos.
+ */
 app.set("trust proxy", 1);
 
-const allowedOrigins = env.CORS_ORIGIN
-  .split(",")
-  .map(origin => origin.trim().replace(/\/$/, ""))
-  .filter(Boolean);
+const normalizeOrigin = (origin: string) => origin.trim().replace(/\/+$/, "");
+
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "https://app-cbj.vercel.app",
+  ...(process.env.CORS_ORIGIN || "")
+    .split(",")
+    .map(normalizeOrigin)
+    .filter(Boolean),
+].map(normalizeOrigin);
 
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
+    // Permite chamadas sem Origin (health checks e integrações servidor-servidor).
     if (!origin) return callback(null, true);
-    const normalizedOrigin = origin.replace(/\/$/, "");
-    if (allowedOrigins.includes(normalizedOrigin)) return callback(null, true);
+
+    if (allowedOrigins.includes(normalizeOrigin(origin))) {
+      return callback(null, true);
+    }
+
     console.warn(`CORS bloqueou a origem: ${origin}`);
     return callback(new Error("Origem não autorizada pelo CORS."));
   },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
   optionsSuccessStatus: 204,
-  credentials: false
+  credentials: false,
 };
 
 app.use(helmet());
@@ -37,39 +54,54 @@ app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: "1mb" }));
 app.use(morgan("combined"));
 
-app.use("/api", rateLimit({
+/**
+ * Limite geral da API.
+ *
+ * IMPORTANTE: o endpoint de login fica fora deste limite geral e usa
+ * um limitador próprio logo abaixo. Assim, consultas e atualizações
+ * normais do aplicativo não consomem o limite reservado ao login,
+ * e o uso contínuo do sistema não bloqueia a entrada do administrador.
+ */
+const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 300,
+  limit: 600,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: "Muitas requisições. Tente novamente mais tarde." }
-}));
+  skip: (req) => req.path === "/admin/login" || req.path.startsWith("/admin/login/"),
+  message: {
+    message: "Muitas requisições à API. Aguarde alguns minutos e tente novamente.",
+  },
+});
 
+app.use("/api", apiLimiter);
+
+/**
+ * Proteção específica do login administrativo.
+ * Tentativas malsucedidas continuam limitadas, mas logins bem-sucedidos
+ * não consomem a cota. O limite é por IP identificado pelo Express.
+ */
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 30,
+  limit: 60,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { message: "Muitas tentativas de login neste endereço. Aguarde 15 minutos." }
-});
-const otpLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: "Muitas tentativas de verificação neste endereço. Aguarde antes de tentar novamente." }
+  skipSuccessfulRequests: true,
+  message: {
+    message: "Muitas tentativas de login neste endereço. Aguarde alguns minutos antes de tentar novamente.",
+  },
 });
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, service: "consorcio-app-api" });
+  res.status(200).json({ ok: true, service: "consorcio-app-api" });
 });
 
 app.use("/api/public", publicRouter);
+
+// O limitador é aplicado somente ao endpoint de login.
 app.use("/api/admin/login", loginLimiter);
-app.use("/api/admin/login/verify-phone", otpLimiter);
-app.use("/api/admin/login/resend-code", otpLimiter);
 app.use("/api/admin", adminRouter);
 
+// Tratamento centralizado de erros.
 app.use((
   err: any,
   _req: express.Request,
@@ -77,43 +109,59 @@ app.use((
   _next: express.NextFunction
 ) => {
   console.error("Erro na API:", err);
+
   const status =
     err?.message === "Origem não autorizada pelo CORS." ? 403 :
+    err?.status === 413 ? 413 :
     err?.$metadata?.httpStatusCode === 404 ? 404 :
     500;
+
   res.status(status).json({
-    message: status === 403
-      ? "Origem não autorizada."
-      : "Erro interno. Tente novamente."
+    message:
+      status === 403
+        ? "Origem não autorizada."
+        : status === 413
+          ? "O conteúdo enviado é maior que o permitido."
+          : "Erro interno. Tente novamente.",
   });
 });
 
-let server: ReturnType<typeof app.listen>;
+let server: ReturnType<typeof app.listen> | undefined;
 
 async function start() {
   await initDb();
+
   server = app.listen(env.PORT, () => {
     console.log(`API rodando na porta ${env.PORT}`);
     console.log("Origens autorizadas pelo CORS:", allowedOrigins);
     console.log(`Pool PostgreSQL máximo por réplica: ${env.DB_POOL_MAX}`);
+    console.log("Rate limit geral: 600 requisições / 15 minutos (exceto login).");
+    console.log("Rate limit de login: 60 tentativas malsucedidas / 15 minutos por IP.");
   });
 }
 
 async function shutdown() {
   console.log("Encerrando API...");
+
   if (server) {
     await new Promise<void>((resolve, reject) => {
-      server.close(error => error ? reject(error) : resolve());
+      server!.close((error) => (error ? reject(error) : resolve()));
     });
   }
+
   await closeDb();
   console.log("API encerrada.");
 }
 
-process.on("SIGTERM", () => { shutdown().catch(console.error); });
-process.on("SIGINT", () => { shutdown().catch(console.error); });
+process.on("SIGTERM", () => {
+  shutdown().catch((error) => console.error("Erro ao encerrar API:", error));
+});
 
-start().catch(error => {
+process.on("SIGINT", () => {
+  shutdown().catch((error) => console.error("Erro ao encerrar API:", error));
+});
+
+start().catch((error) => {
   console.error("Falha ao inicializar a API:", error);
   process.exit(1);
 });

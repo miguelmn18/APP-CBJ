@@ -119,6 +119,15 @@ export async function initDb() {
         "lastSeenAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      CREATE TABLE IF NOT EXISTS public_funnel_events (
+        id TEXT PRIMARY KEY,
+        "sessionId" UUID NOT NULL,
+        event VARCHAR(30) NOT NULL
+          CHECK (event IN ('ENTRY','DOCUMENTS_STARTED','COMPLETED')),
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT uq_public_funnel_session_event UNIQUE ("sessionId",event)
+      );
+
       CREATE TABLE IF NOT EXISTS customer_upload_sessions (
         id TEXT PRIMARY KEY,
         payload JSONB NOT NULL,
@@ -135,6 +144,7 @@ export async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_active ON admin_sessions("adminId", "expiresAt") WHERE "revokedAt" IS NULL;
       CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");
+      CREATE INDEX IF NOT EXISTS idx_public_funnel_created ON public_funnel_events("createdAt" DESC);
     `);
 
     const initialTypes = [

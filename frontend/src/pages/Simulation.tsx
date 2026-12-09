@@ -7,6 +7,26 @@ import type { DocumentType } from "../types";
 
 type Picked = { type: DocumentType; file: File; preview: string };
 
+const ANALYTICS_SESSION_KEY = "cbj_public_funnel_session";
+
+function getAnalyticsSessionId() {
+  let sessionId = sessionStorage.getItem(ANALYTICS_SESSION_KEY);
+  if (!sessionId) {
+    sessionId = crypto.randomUUID();
+    sessionStorage.setItem(ANALYTICS_SESSION_KEY, sessionId);
+  }
+  return sessionId;
+}
+
+function trackPublicEvent(sessionId: string, event: "ENTRY" | "DOCUMENTS_STARTED") {
+  void api("/public/analytics/event", {
+    method: "POST",
+    body: JSON.stringify({ sessionId, event })
+  }).catch(() => {
+    // O acompanhamento não pode impedir o cliente de enviar a solicitação.
+  });
+}
+
 const slides = [
   { icon: "🧭", title: "Como funciona?", body: "Você envia seus dados e documentos para que a equipe responsável possa avaliar sua solicitação e entrar em contato." },
   { icon: "📄", title: "Quais documentos?", body: "RG ou CNH, CPF quando necessário, comprovante de residência e comprovante de renda." },
@@ -26,8 +46,16 @@ export default function Simulation() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  const analyticsSessionId = useMemo(() => getAnalyticsSessionId(), []);
 
-  useEffect(() => { api<DocumentType[]>("/public/document-types").then(setTypes).catch(e => setError(e.message)); }, []);
+  useEffect(() => {
+    trackPublicEvent(analyticsSessionId, "ENTRY");
+    api<DocumentType[]>("/public/document-types").then(setTypes).catch(e => setError(e.message));
+  }, [analyticsSessionId]);
+
+  useEffect(() => {
+    if (step === 2) trackPublicEvent(analyticsSessionId, "DOCUMENTS_STARTED");
+  }, [step, analyticsSessionId]);
   const progress = useMemo(() => step === 0 ? 12 : step === 1 ? 38 : step === 2 ? 65 : 88, [step]);
 
   function fileFromDataUrl(dataUrl: string, filename: string) {
@@ -90,6 +118,7 @@ export default function Simulation() {
           phone,
           privacyAccepted: true,
           privacyVersion: import.meta.env.VITE_PRIVACY_VERSION || "v1",
+          analyticsSessionId,
           documents: selectedFiles.map(item => ({
             documentTypeId: item.type.id,
             originalName: item.file.name,

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   Search, LogOut, FileText, Clock3, Users, CheckCircle2, ExternalLink,
-  Plus, X, UserPlus, ShieldCheck, UserCog, KeyRound, ChevronLeft, ChevronRight
+  Plus, X, UserPlus, ShieldCheck, UserCog, KeyRound, ChevronLeft, ChevronRight,
+  Menu, BarChart3, LayoutDashboard, RefreshCw
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -27,6 +28,8 @@ type AdminUser = {
   phoneVerifiedAt: string | null; mustChangePassword: boolean; createdAt: string; createdByName?: string;
 };
 type Me = { id: string; name: string; email: string; phone: string; role: Role; mustChangePassword: boolean };
+type FunnelDay = { day: string; entries: number; documentsStarted: number; completed: number };
+type Funnel = { entries: number; documentsStarted: number; completed: number; daily: FunnelDay[] };
 const token = () => sessionStorage.getItem("adminToken") || "";
 
 export default function AdminDashboard() {
@@ -48,8 +51,16 @@ export default function AdminDashboard() {
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [activeTab, setActiveTab] = useState<"requests" | "analytics">("requests");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [funnel, setFunnel] = useState<Funnel | null>(null);
   const [loading, setLoading] = useState(false);
   const isBoss = me?.role === "BOSS";
+
+  async function loadFunnel() {
+    const result = await api<Funnel>("/admin/analytics/funnel", {}, token());
+    setFunnel(result);
+  }
 
   async function loadRequests() {
     const result = await api<RequestPage>(
@@ -69,13 +80,15 @@ export default function AdminDashboard() {
       ]);
       setStats(dashboard);
       if (profile.role === "BOSS") {
-        const [u, t] = await Promise.all([
+        const [u, t, analytics] = await Promise.all([
           api<AdminUser[]>("/admin/users", {}, token()),
-          api<any[]>("/admin/document-types", {}, token())
+          api<any[]>("/admin/document-types", {}, token()),
+          api<Funnel>("/admin/analytics/funnel", {}, token())
         ]);
-        setUsers(u); setTypes(t);
+        setUsers(u); setTypes(t); setFunnel(analytics);
       } else {
-        setUsers([]); setTypes([]);
+        setUsers([]); setTypes([]); setFunnel(null);
+        setActiveTab("requests");
       }
     } catch (e: any) {
       setError(e.message);
@@ -136,7 +149,7 @@ export default function AdminDashboard() {
     try {
       await api("/admin/users", { method: "POST", body: JSON.stringify(userForm) }, token());
       setUserForm({ name: "", email: "", phone: "+55", password: "" });
-      setNotice("Conta criada. O usuário deverá entrar com a senha inicial e confirmar o telefone por SMS.");
+      setNotice("Conta criada. O usuário poderá entrar com o e-mail e a senha inicial.");
       await load();
     } catch (e: any) { setError(e.message); }
   }
@@ -167,13 +180,46 @@ export default function AdminDashboard() {
 
   return <main className="dashboard-shell">
     <header className="dashboard-top">
-      <div>
-        <span className="eyebrow">PAINEL DE CONTROLE · {me?.role === "BOSS" ? "USUÁRIO-CHEFE" : "OPERADOR"}</span>
-        <h1>Solicitações</h1>
-        <p>Olá, {me?.name || sessionStorage.getItem("adminName") || "administrador"}.</p>
+      <div className="dashboard-heading-group">
+        <button
+          className="dashboard-menu-button"
+          type="button"
+          aria-label="Abrir menu de navegação"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(v => !v)}
+        >
+          <Menu size={21}/>
+        </button>
+        <div>
+          <span className="eyebrow">PAINEL DE CONTROLE · {me?.role === "BOSS" ? "USUÁRIO-CHEFE" : "OPERADOR"}</span>
+          <h1>{activeTab === "analytics" ? "Acompanhamento" : "Solicitações"}</h1>
+          <p>Olá, {me?.name || sessionStorage.getItem("adminName") || "administrador"}.</p>
+        </div>
       </div>
       <button className="logout-button" onClick={logout}><LogOut size={17}/> Sair</button>
     </header>
+
+    {menuOpen && <div className="admin-nav-backdrop" onClick={() => setMenuOpen(false)}>
+      <aside className="admin-mobile-nav" onClick={e => e.stopPropagation()}>
+        <div className="admin-nav-head">
+          <div><b>CBJLAJE+</b><small>Menu administrativo</small></div>
+          <button className="icon-button" onClick={() => setMenuOpen(false)} aria-label="Fechar menu"><X/></button>
+        </div>
+        <button
+          className={`admin-nav-item ${activeTab === "requests" ? "active" : ""}`}
+          onClick={() => { setActiveTab("requests"); setMenuOpen(false); }}
+        >
+          <LayoutDashboard size={18}/> Documentos dos clientes
+        </button>
+        {isBoss && <button
+          className={`admin-nav-item ${activeTab === "analytics" ? "active" : ""}`}
+          onClick={() => { setActiveTab("analytics"); setMenuOpen(false); void loadFunnel().catch((e: any) => setError(e.message)); }}
+        >
+          <BarChart3 size={18}/> Acompanhamento de clientes
+        </button>}
+        <div className="admin-nav-foot">Acesso: {isBoss ? "Usuário-chefe" : "Operador"}</div>
+      </aside>
+    </div>}
 
     {me?.mustChangePassword && <section className="requests-panel security-panel">
       <div className="panel-heading"><div><h2><KeyRound size={17}/> Troca de senha obrigatória</h2><p>Defina uma senha pessoal antes de continuar.</p></div></div>
@@ -184,6 +230,7 @@ export default function AdminDashboard() {
       </form>
     </section>}
 
+    {activeTab === "requests" && <>
     {stats && <section className="stats-grid">
       <Stat icon={<Users/>} label="Interessados" value={stats.total}/>
       <Stat icon={<FileText/>} label="Documentos" value={stats.documents}/>
@@ -234,7 +281,7 @@ export default function AdminDashboard() {
       <h3 className="subsection-title">Contas cadastradas</h3>
       {users.map(user => <div className="admin-user-row" key={user.id}>
         <div className="admin-user-avatar"><Users size={17}/></div>
-        <div className="admin-user-info"><b>{user.name}</b><small>{user.email} · {user.phone}</small><small>{user.phoneVerifiedAt ? "Telefone verificado" : "Telefone será verificado no primeiro login"}</small></div>
+        <div className="admin-user-info"><b>{user.name}</b><small>{user.email} · {user.phone}</small><small>{user.phoneVerifiedAt ? "Telefone cadastrado" : "Conta administrativa ativa"}</small></div>
         <span className={`user-state ${user.active ? "active" : "inactive"}`}>{user.active ? "Ativo" : "Bloqueado"}</span>
         <button className="outline-button" disabled={user.role === "BOSS"} onClick={() => toggleUser(user)}>{user.active ? "Bloquear" : "Ativar"}</button>
       </div>)}
@@ -244,6 +291,45 @@ export default function AdminDashboard() {
       <div className="panel-heading"><h2>Tipos de documentos</h2><button className="icon-button" onClick={() => setShowTypes(false)}><X/></button></div>
       <div className="type-add"><input value={newType} onChange={e => setNewType(e.target.value)} placeholder="Nome do novo documento"/><button className="primary-button" onClick={addType}>Adicionar</button></div>
       {types.map(t => <div className="type-row" key={t.id}><span>{t.name}</span><small>{t.active ? "Ativo" : "Inativo"} · {t.required ? "Obrigatório" : "Opcional"}</small></div>)}
+    </section>}
+
+    </>}
+
+    {activeTab === "analytics" && isBoss && <section className="requests-panel funnel-panel">
+      <div className="panel-heading">
+        <div>
+          <h2><BarChart3 size={18}/> Funil de entrada dos clientes</h2>
+          <p>Contagem de sessões únicas no fluxo público. Os dados são registrados no PostgreSQL.</p>
+        </div>
+        <button className="outline-button" onClick={() => loadFunnel().catch((e: any) => setError(e.message))}>
+          <RefreshCw size={15}/> Atualizar
+        </button>
+      </div>
+
+      {funnel ? <>
+        <div className="funnel-stats">
+          <article className="funnel-stat"><span>Entraram no sistema</span><strong>{funnel.entries}</strong><small>Acessaram a tela de solicitação</small></article>
+          <article className="funnel-stat"><span>Iniciaram documentos</span><strong>{funnel.documentsStarted}</strong><small>Avançaram para a etapa de documentos</small></article>
+          <article className="funnel-stat"><span>Finalizaram o envio</span><strong>{funnel.completed}</strong><small>Solicitação gravada com sucesso</small></article>
+        </div>
+        <div className="funnel-conversion">
+          <div><span>Conversão de entrada para início dos documentos</span><b>{funnel.entries ? Math.round(funnel.documentsStarted / funnel.entries * 100) : 0}%</b></div>
+          <div><span>Conversão de entrada para envio concluído</span><b>{funnel.entries ? Math.round(funnel.completed / funnel.entries * 100) : 0}%</b></div>
+        </div>
+        <div className="funnel-history">
+          <h3>Atividade diária · últimos 30 dias</h3>
+          {funnel.daily.length ? <div className="funnel-table-wrap">
+            <table className="funnel-table">
+              <thead><tr><th>Data</th><th>Entradas</th><th>Iniciaram</th><th>Concluíram</th></tr></thead>
+              <tbody>{funnel.daily.map(day => <tr key={day.day}>
+                <td>{new Date(`${day.day}T12:00:00`).toLocaleDateString("pt-BR")}</td>
+                <td>{day.entries}</td><td>{day.documentsStarted}</td><td>{day.completed}</td>
+              </tr>)}</tbody>
+            </table>
+          </div> : <div className="empty-state">Ainda não há eventos registrados no período.</div>}
+        </div>
+        <p className="funnel-privacy"><ShieldCheck size={15}/> O acompanhamento registra apenas um identificador aleatório por sessão e os horários dos eventos. Não registra nome, telefone ou conteúdo dos documentos.</p>
+      </> : <div className="empty-state">Carregando métricas...</div>}
     </section>}
 
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}>
