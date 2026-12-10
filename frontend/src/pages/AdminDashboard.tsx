@@ -24,9 +24,13 @@ type Detail = Omit<RequestItem, "documents"> & {
   documents: Array<{ id: string; name: string; originalName: string; status: string; uploadedAt: string; viewUrl: string }>;
 };
 type AdminUser = {
-  id: string; name: string; email: string; phone: string; role: Role; active: boolean;
+  id: string; name: string; email: string; phone: string; cpf?: string; state?: string; city?: string;
+  street?: string; addressComplement?: string; role: Role; active: boolean;
   phoneVerifiedAt: string | null; mustChangePassword: boolean; createdAt: string; createdByName?: string;
 };
+type MonitoringSummary = { online: Array<{id:string;name:string;email:string;role:Role;lastSeenAt:string;sessionStartedAt:string}>; today: {total:number;logins:number;navigations:number;accountChanges:number;recordChanges:number} };
+type Activity = {id:string;action:string;entityId:string|null;details:Record<string,unknown>;ip:string|null;userAgent:string|null;route:string|null;createdAt:string};
+type ActivityPage = {user:{id:string;name:string;email:string};items:Activity[];total:number;page:number;limit:number};
 type Me = { id: string; name: string; email: string; phone: string; role: Role; mustChangePassword: boolean };
 type FunnelDay = { day: string; entries: number; documentsStarted: number; completed: number };
 type Funnel = { entries: number; documentsStarted: number; completed: number; daily: FunnelDay[] };
@@ -47,15 +51,32 @@ export default function AdminDashboard() {
   const [showTypes, setShowTypes] = useState(false);
   const [showUsers, setShowUsers] = useState(false);
   const [newType, setNewType] = useState("");
-  const [userForm, setUserForm] = useState({ name: "", email: "", phone: "+55", password: "" });
+  const [userForm, setUserForm] = useState({ firstName: "", lastName: "", cpf: "", phone: "+55", state: "", city: "", street: "", addressComplement: "" });
+  const [createdCredentials, setCreatedCredentials] = useState<{email:string;password:string}|null>(null);
+  const [monitoring, setMonitoring] = useState<MonitoringSummary|null>(null);
+  const [activityUser, setActivityUser] = useState<ActivityPage|null>(null);
+  const [activeTab, setActiveTab] = useState<"requests" | "analytics" | "monitoring">("requests");
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [activeTab, setActiveTab] = useState<"requests" | "analytics">("requests");
   const [menuOpen, setMenuOpen] = useState(false);
   const [funnel, setFunnel] = useState<Funnel | null>(null);
   const [loading, setLoading] = useState(false);
   const isBoss = me?.role === "BOSS";
+  const normalizeName = (v: string) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const firstSlug = normalizeName(userForm.firstName);
+  const lastSlug = normalizeName(userForm.lastName);
+  const generatedEmail = firstSlug && lastSlug ? `${firstSlug}${lastSlug}adm.cbj@gmail.com` : "";
+  const generatedPassword = firstSlug && lastSlug ? `${lastSlug[0].toUpperCase()}.${lastSlug.slice(1)}_${firstSlug}@${new Date().getFullYear()}` : "";
+
+  async function loadMonitoring() {
+    const result = await api<MonitoringSummary>("/admin/monitoring/summary", {}, token());
+    setMonitoring(result);
+  }
+  async function loadActivity(id: string) {
+    const result = await api<ActivityPage>(`/admin/monitoring/${id}`, {}, token());
+    setActivityUser(result);
+  }
 
   async function loadFunnel() {
     const result = await api<Funnel>("/admin/analytics/funnel", {}, token());
@@ -80,12 +101,13 @@ export default function AdminDashboard() {
       ]);
       setStats(dashboard);
       if (profile.role === "BOSS") {
-        const [u, t, analytics] = await Promise.all([
+        const [u, t, analytics, monitor] = await Promise.all([
           api<AdminUser[]>("/admin/users", {}, token()),
           api<any[]>("/admin/document-types", {}, token()),
-          api<Funnel>("/admin/analytics/funnel", {}, token())
+          api<Funnel>("/admin/analytics/funnel", {}, token()),
+          api<MonitoringSummary>("/admin/monitoring/summary", {}, token())
         ]);
-        setUsers(u); setTypes(t); setFunnel(analytics);
+        setUsers(u); setTypes(t); setFunnel(analytics); setMonitoring(monitor);
       } else {
         setUsers([]); setTypes([]); setFunnel(null);
         setActiveTab("requests");
@@ -102,6 +124,20 @@ export default function AdminDashboard() {
     if (!token()) navigate("/admin");
     else void load();
   }, []);
+
+  useEffect(() => {
+    if (!me) return;
+    const sendHeartbeat = () => { void api("/admin/heartbeat", { method: "POST" }, token()).catch(() => undefined); };
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 45000);
+    return () => window.clearInterval(timer);
+  }, [me?.id]);
+
+  useEffect(() => {
+    if (!me) return;
+    const pageName = activeTab === "requests" ? "Documentos dos clientes" : activeTab === "analytics" ? "Acompanhamento de clientes" : "Monitoramento de funcionários";
+    void api("/admin/activity/navigation", { method: "POST", body: JSON.stringify({ page: pageName }) }, token()).catch(() => undefined);
+  }, [me?.id, activeTab]);
 
   useEffect(() => {
     if (!me) return;
@@ -147,9 +183,10 @@ export default function AdminDashboard() {
   async function createUser(e: React.FormEvent) {
     e.preventDefault();
     try {
-      await api("/admin/users", { method: "POST", body: JSON.stringify(userForm) }, token());
-      setUserForm({ name: "", email: "", phone: "+55", password: "" });
-      setNotice("Conta criada. O usuário poderá entrar com o e-mail e a senha inicial.");
+      const created = await api<{email:string;initialPassword:string}>("/admin/users", { method: "POST", body: JSON.stringify(userForm) }, token());
+      setCreatedCredentials({ email: created.email, password: created.initialPassword });
+      setUserForm({ firstName: "", lastName: "", cpf: "", phone: "+55", state: "", city: "", street: "", addressComplement: "" });
+      setNotice("Funcionário cadastrado. Guarde as credenciais iniciais exibidas abaixo.");
       await load();
     } catch (e: any) { setError(e.message); }
   }
@@ -192,7 +229,7 @@ export default function AdminDashboard() {
         </button>
         <div>
           <span className="eyebrow">PAINEL DE CONTROLE · {me?.role === "BOSS" ? "USUÁRIO-CHEFE" : "OPERADOR"}</span>
-          <h1>{activeTab === "analytics" ? "Acompanhamento" : "Solicitações"}</h1>
+          <h1>{activeTab === "analytics" ? "Acompanhamento" : activeTab === "monitoring" ? "Monitoramento" : "Solicitações"}</h1>
           <p>Olá, {me?.name || sessionStorage.getItem("adminName") || "administrador"}.</p>
         </div>
       </div>
@@ -202,7 +239,7 @@ export default function AdminDashboard() {
     {menuOpen && <div className="admin-nav-backdrop" onClick={() => setMenuOpen(false)}>
       <aside className="admin-mobile-nav" onClick={e => e.stopPropagation()}>
         <div className="admin-nav-head">
-          <div><b>CBJLAJE+</b><small>Menu administrativo</small></div>
+          <div><b>CASA DA LAJE</b><small>Menu administrativo</small></div>
           <button className="icon-button" onClick={() => setMenuOpen(false)} aria-label="Fechar menu"><X/></button>
         </div>
         <button
@@ -217,6 +254,7 @@ export default function AdminDashboard() {
         >
           <BarChart3 size={18}/> Acompanhamento de clientes
         </button>}
+        {isBoss && <button className={`admin-nav-item ${activeTab === "monitoring" ? "active" : ""}`} onClick={() => { setActiveTab("monitoring"); setMenuOpen(false); void loadMonitoring().catch((e:any)=>setError(e.message)); }}><ShieldCheck size={18}/> Monitoramento de funcionários</button>}
         <div className="admin-nav-foot">Acesso: {isBoss ? "Usuário-chefe" : "Operador"}</div>
       </aside>
     </div>}
@@ -272,12 +310,20 @@ export default function AdminDashboard() {
     {showUsers && isBoss && <section className="requests-panel type-panel">
       <div className="panel-heading"><div><h2><UserPlus size={18}/> Criar usuário operador</h2><p>Somente o usuário-chefe pode criar e bloquear contas.</p></div><button className="icon-button" onClick={() => setShowUsers(false)}><X/></button></div>
       <form className="user-form-grid" onSubmit={createUser}>
-        <label className="field-label">Nome completo<input value={userForm.name} onChange={e => setUserForm(v => ({ ...v, name: e.target.value }))} required minLength={2}/></label>
-        <label className="field-label">E-mail de acesso<input type="email" value={userForm.email} onChange={e => setUserForm(v => ({ ...v, email: e.target.value }))} required/></label>
-        <label className="field-label">Telefone com DDD<input value={userForm.phone} onChange={e => setUserForm(v => ({ ...v, phone: e.target.value }))} placeholder="+5583999999999" required/></label>
-        <label className="field-label">Senha inicial (mínimo 12 caracteres)<input type="password" minLength={12} value={userForm.password} onChange={e => setUserForm(v => ({ ...v, password: e.target.value }))} required autoComplete="new-password"/></label>
-        <button className="primary-button full"><Plus size={16}/> Criar conta de operador</button>
+        <label className="field-label">Nome *<input value={userForm.firstName} onChange={e => setUserForm(v => ({ ...v, firstName: e.target.value }))} required maxLength={60}/></label>
+        <label className="field-label">Sobrenome *<input value={userForm.lastName} onChange={e => setUserForm(v => ({ ...v, lastName: e.target.value }))} required maxLength={60}/></label>
+        <label className="field-label generated-field">E-mail gerado automaticamente<input value={generatedEmail} readOnly placeholder="nomeesobrenomeadm.cbj@gmail.com"/></label>
+        <label className="field-label generated-field">Senha inicial gerada automaticamente<input value={generatedPassword} readOnly placeholder="Sobrenome_Nome@2026"/></label>
+        <label className="field-label">CPF *<input value={userForm.cpf} onChange={e => setUserForm(v => ({ ...v, cpf: e.target.value }))} required inputMode="numeric" placeholder="000.000.000-00" maxLength={14}/></label>
+        <label className="field-label">Telefone com DDD *<input value={userForm.phone} onChange={e => setUserForm(v => ({ ...v, phone: e.target.value }))} required placeholder="+5583999999999"/></label>
+        <label className="field-label">Estado *<input value={userForm.state} onChange={e => setUserForm(v => ({ ...v, state: e.target.value }))} required maxLength={80}/></label>
+        <label className="field-label">Cidade *<input value={userForm.city} onChange={e => setUserForm(v => ({ ...v, city: e.target.value }))} required maxLength={120}/></label>
+        <label className="field-label full-span">Rua e número *<input value={userForm.street} onChange={e => setUserForm(v => ({ ...v, street: e.target.value }))} required maxLength={500}/></label>
+        <label className="field-label full-span">Complemento / referência (opcional)<textarea value={userForm.addressComplement} onChange={e => setUserForm(v => ({ ...v, addressComplement: e.target.value }))} rows={3} placeholder="Ponto de referência, bloco, casa, próximo a..."/></label>
+        <p className="form-help full-span">O funcionário será criado como STAFF. No primeiro acesso, deverá trocar a senha inicial por uma senha pessoal.</p>
+        <button className="primary-button full"><Plus size={16}/> Criar conta de funcionário</button>
       </form>
+      {createdCredentials && <div className="created-credentials"><b>Credenciais geradas — copie e entregue ao funcionário</b><span>E-mail: {createdCredentials.email}</span><span>Senha inicial: {createdCredentials.password}</span><button type="button" className="outline-button" onClick={() => { void navigator.clipboard?.writeText(`E-mail: ${createdCredentials.email}\nSenha inicial: ${createdCredentials.password}`); }}>Copiar credenciais</button></div>}
       <h3 className="subsection-title">Contas cadastradas</h3>
       {users.map(user => <div className="admin-user-row" key={user.id}>
         <div className="admin-user-avatar"><Users size={17}/></div>
@@ -330,6 +376,29 @@ export default function AdminDashboard() {
         </div>
         <p className="funnel-privacy"><ShieldCheck size={15}/> O acompanhamento registra apenas um identificador aleatório por sessão e os horários dos eventos. Não registra nome, telefone ou conteúdo dos documentos.</p>
       </> : <div className="empty-state">Carregando métricas...</div>}
+    </section>}
+
+    {activeTab === "monitoring" && isBoss && <section className="requests-panel funnel-panel">
+      <div className="panel-heading"><div><h2><ShieldCheck size={18}/> Atividade dos funcionários</h2><p>Presença baseada em atividade autenticada recente; atualize para consultar o estado mais recente.</p></div><button className="outline-button" onClick={() => { void loadMonitoring().catch((e:any)=>setError(e.message)); }}><RefreshCw size={15}/> Atualizar</button></div>
+      {monitoring && <div className="funnel-stats">
+        <article className="funnel-stat"><span>Funcionários online</span><strong>{monitoring.online.length}</strong><small>Atividade nos últimos 2 minutos</small></article>
+        <article className="funnel-stat"><span>Atividades hoje</span><strong>{monitoring.today.total}</strong><small>Eventos registrados</small></article>
+        <article className="funnel-stat"><span>Logins hoje</span><strong>{monitoring.today.logins}</strong><small>Entradas registradas</small></article>
+        <article className="funnel-stat"><span>Navegações hoje</span><strong>{monitoring.today.navigations}</strong><small>Trocas de área no painel</small></article>
+        <article className="funnel-stat"><span>Atualizações de registros</span><strong>{monitoring.today.recordChanges}</strong><small>Alterações de status registradas</small></article>
+      </div>}
+      <div className="monitoring-list"><h3>Funcionários</h3>
+        {users.filter(u=>u.role === "STAFF").map(user => {
+          const online = monitoring?.online.some(o=>o.id===user.id);
+          return <div className="monitoring-row" key={user.id}><div className="admin-user-avatar"><Users size={17}/></div><div className="admin-user-info"><b>{user.name}</b><small>{user.email}</small><small>{online ? `Última atividade: ${new Date(monitoring!.online.find(o=>o.id===user.id)!.lastSeenAt).toLocaleString("pt-BR")}` : "Sem sessão ativa recente"}</small></div><span className={`user-state ${online?"active":"inactive"}`}>{online?"Online":"Offline"}</span><button className="outline-button" onClick={()=>loadActivity(user.id).catch((e:any)=>setError(e.message))}>Ver histórico</button></div>;
+        })}
+        {!users.some(u=>u.role === "STAFF") && <div className="empty-state">Nenhum funcionário cadastrado.</div>}
+      </div>
+      {activityUser && <div className="activity-history"><div className="panel-heading"><div><h3>Histórico: {activityUser.user.name}</h3><p>{activityUser.total} atividade(s) registrada(s)</p></div><button className="icon-button" onClick={()=>setActivityUser(null)}><X/></button></div>
+        {activityUser.items.map(item=><article className="activity-row" key={item.id}><div><b>{item.action}</b><small>{new Date(item.createdAt).toLocaleString("pt-BR")} · {item.route || "Ação interna"}</small>{item.entityId && <small>Registro: {item.entityId}</small>}{item.details?.page && <small>Tela: {String(item.details.page)}</small>}</div></article>)}
+        {!activityUser.items.length && <div className="empty-state">Nenhuma atividade registrada.</div>}
+      </div>}
+      <p className="funnel-privacy"><ShieldCheck size={15}/> O monitoramento registra eventos de uso do CBJLAJE, não acompanha outros sites, arquivos ou atividades fora do sistema.</p>
     </section>}
 
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}>

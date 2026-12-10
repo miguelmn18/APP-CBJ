@@ -51,6 +51,16 @@ export async function initDb() {
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "createdBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "mustChangePassword" BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS cpf VARCHAR(14);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS state VARCHAR(80);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS city VARCHAR(120);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS street TEXT;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "addressComplement" TEXT;
+
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS ip VARCHAR(80);
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS "userAgent" TEXT;
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS route TEXT;
 
       CREATE TABLE IF NOT EXISTS customer_requests (
         id TEXT PRIMARY KEY,
@@ -141,6 +151,9 @@ export async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_customer_documents_request ON customer_documents("requestId");
       CREATE INDEX IF NOT EXISTS idx_admin_audit_admin_created ON admin_audit_logs("adminId", "createdAt" DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone_unique ON admins(phone) WHERE phone IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_cpf_unique ON admins(cpf) WHERE cpf IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs("createdAt" DESC);
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_logs(action, "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_active ON admin_sessions("adminId", "expiresAt") WHERE "revokedAt" IS NULL;
       CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");

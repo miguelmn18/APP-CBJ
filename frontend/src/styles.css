@@ -762,3 +762,25 @@
   .funnel-panel .panel-heading{align-items:flex-start}
   .funnel-panel .panel-heading .outline-button{min-height:36px;white-space:nowrap}
 }
+
+
+/* Cadastro completo de funcionários e monitoramento BOSS */
+.user-form-grid .full-span{grid-column:1/-1}
+.user-form-grid textarea{display:block;width:100%;min-height:92px;resize:vertical;border:1px solid #e0e5ed;border-radius:12px;padding:12px 14px;margin-top:8px;outline:none;color:#253452;background:#fff;font:inherit;line-height:1.5}
+.user-form-grid textarea:focus{border-color:#E2B500;box-shadow:0 0 0 3px #F0BE001a}
+.generated-field input{background:#f4f7fb!important;color:#52627e!important;font-weight:700}
+.form-help{font-size:11px;line-height:1.55;color:#7d899c;margin:8px 0}
+.created-credentials{display:grid;gap:8px;margin:16px 0;padding:16px;border:1px solid #b9dfcc;border-radius:14px;background:#f1faf5;color:#285b45;font-size:12px;overflow-wrap:anywhere}
+.created-credentials b{font:800 13px Manrope}
+.created-credentials .outline-button{width:max-content;background:#fff}
+.monitoring-list,.activity-history{margin-top:24px}
+.monitoring-list h3,.activity-history h3{font:800 14px Manrope;color:#253452;margin:0 0 12px}
+.monitoring-row{display:flex;align-items:center;gap:11px;padding:13px 0;border-top:1px solid #edf0f4}
+.monitoring-row .admin-user-info{flex:1;min-width:0}
+.monitoring-row .outline-button{white-space:nowrap}
+.activity-history{padding-top:18px;border-top:1px solid #edf0f4}
+.activity-row{padding:12px 0;border-bottom:1px solid #edf0f4}
+.activity-row b,.activity-row small{display:block}
+.activity-row b{font-size:12px;color:#253452}
+.activity-row small{font-size:10px;color:#8490a2;margin-top:4px;overflow-wrap:anywhere}
+@media(max-width:600px){.user-form-grid .full-span{grid-column:auto}.monitoring-row{flex-wrap:wrap}.monitoring-row .admin-user-info{min-width:calc(100% - 55px);flex-basis:calc(100% - 55px)}.monitoring-row .user-state{margin-left:47px}.monitoring-row .outline-button{margin-left:auto}}

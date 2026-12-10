@@ -20,7 +20,7 @@ export default function Brand({
 
       <span className="brand-wordmark">
         <span className="brand-name">
-          CBJLAJE<span className="brand-light">+</span>
+          CASA DA LAJE
         </span>
         <span className="brand-caption">
           CONSÓRCIOS
