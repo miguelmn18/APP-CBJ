@@ -18,6 +18,8 @@ function normalizeCustomerPhone(value: string) {
 const prepareSchema = z.object({
   fullName: z.string().trim().min(3).max(120),
   phone: z.string().trim().min(10).max(20),
+  acquisitionType: z.enum(["FINANCING", "CONSORTIUM"]),
+  houseStandard: z.enum(["BASIC", "STANDARD", "HIGH_STANDARD"]),
   privacyAccepted: z.literal(true),
   privacyVersion: z.string().max(30).optional(),
   analyticsSessionId: z.string().uuid().optional(),
@@ -104,6 +106,8 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       requestId,
       fullName: parsed.data.fullName,
       phone,
+      acquisitionType: parsed.data.acquisitionType,
+      houseStandard: parsed.data.houseStandard,
       privacyAccepted: true,
       privacyVersion: parsed.data.privacyVersion || "v1",
       analyticsSessionId: parsed.data.analyticsSessionId || null,
@@ -145,8 +149,10 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
     if (!session) return res.status(400).json({ message: "A sessão de envio expirou. Reinicie o envio dos documentos." });
 
     const payload = session.payload as {
-      requestId: string; fullName: string; phone: string; privacyAccepted: boolean;
-      privacyVersion: string; analyticsSessionId?: string | null;
+      requestId: string; fullName: string; phone: string;
+      acquisitionType: "FINANCING" | "CONSORTIUM";
+      houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD";
+      privacyAccepted: boolean; privacyVersion: string; analyticsSessionId?: string | null;
       documents: Array<{ id: string; typeId: string; key: string; originalName: string; mimeType: string; sizeBytes: number }>
     };
 
@@ -161,9 +167,10 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
     const due = new Date(Date.now() + 48 * 60 * 60 * 1000);
     await client.query("BEGIN");
     await client.query(
-      `INSERT INTO customer_requests (id,"fullName",phone,"privacyAccepted","privacyVersion","contactDueAt")
-       VALUES ($1,$2,$3,TRUE,$4,$5)`,
-      [payload.requestId, payload.fullName, payload.phone, payload.privacyVersion, due]
+      `INSERT INTO customer_requests
+       (id,"fullName",phone,"acquisitionType","houseStandard","privacyAccepted","privacyVersion","contactDueAt")
+       VALUES ($1,$2,$3,$4,$5,TRUE,$6,$7)`,
+      [payload.requestId, payload.fullName, payload.phone, payload.acquisitionType, payload.houseStandard, payload.privacyVersion, due]
     );
     for (const doc of payload.documents) {
       await client.query(

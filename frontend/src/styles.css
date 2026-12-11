@@ -784,3 +784,158 @@
 .activity-row b{font-size:12px;color:#253452}
 .activity-row small{font-size:10px;color:#8490a2;margin-top:4px;overflow-wrap:anywhere}
 @media(max-width:600px){.user-form-grid .full-span{grid-column:auto}.monitoring-row{flex-wrap:wrap}.monitoring-row .admin-user-info{min-width:calc(100% - 55px);flex-basis:calc(100% - 55px)}.monitoring-row .user-state{margin-left:47px}.monitoring-row .outline-button{margin-left:auto}}
+
+
+/* Escolhas iniciais da solicitação */
+.choice-group { margin: 24px 0; }
+.choice-group h2 { margin: 0 0 12px; font-size: 1rem; color: var(--text, #172033); }
+.choice-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.choice-grid-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.choice-card { position: relative; display: flex; min-height: 132px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 7px; padding: 16px; text-align: left; border: 1px solid #dce3ed; border-radius: 16px; background: #fff; color: #18243a; cursor: pointer; transition: border-color .2s ease, background .2s ease, box-shadow .2s ease, transform .2s ease; }
+.choice-card:hover { transform: translateY(-2px); border-color: #9bb9e8; }
+.choice-card.selected { border: 2px solid #2563eb; background: #f2f7ff; box-shadow: 0 0 0 3px rgba(37,99,235,.08); padding: 15px; }
+.choice-symbol { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: #edf4ff; color: #2563eb; font-size: 23px; }
+.choice-card b { font-size: .94rem; }
+.choice-card small { color: #64748b; font-size: .78rem; line-height: 1.35; }
+.choice-check { position: absolute; top: 12px; right: 12px; width: 18px; height: 18px; color: #2563eb; }
+.request-choice-summary { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; margin: 18px 0 24px; }
+.request-choice-summary > div { display: flex; flex-direction: column; gap: 5px; padding: 13px; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc; }
+.request-choice-summary small { color: #64748b; font-size: .76rem; }
+.request-choice-summary b { color: #172033; font-size: .92rem; }
+@media (max-width: 560px) {
+  .choice-grid-three { grid-template-columns: 1fr; }
+  .choice-card { min-height: 96px; }
+  .request-choice-summary { grid-template-columns: 1fr; }
+}
+
+
+/* Abertura animada Casa da Laje — SVG responsivo */
+.brand-intro{
+  position:fixed;
+  inset:0;
+  z-index:9999;
+  display:grid;
+  place-items:center;
+  overflow:hidden;
+  padding:clamp(20px,5vw,56px);
+  background:#f4f4f2;
+  animation:brand-intro-exit .65s ease 3.75s forwards;
+}
+.brand-intro-content{
+  width:min( min(78vw, 560px), 82vh );
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  transform:translateY(-1vh);
+}
+.brand-intro-symbol{
+  display:block;
+  width:100%;
+  height:auto;
+  overflow:visible;
+}
+.intro-house-outline{
+  fill:transparent;
+  stroke:#073d70;
+  stroke-width:2.8;
+  stroke-linecap: square;
+  stroke-linejoin:miter;
+  stroke-dasharray:1050;
+  stroke-dashoffset:1050;
+  animation:brand-house-draw 1.55s cubic-bezier(.65,0,.25,1) .12s forwards;
+}
+.intro-house-fill{
+  fill:#073d70;
+  opacity:0;
+  animation:brand-house-fill .45s ease 1.42s forwards;
+}
+.intro-yellow-roof{
+  fill:none;
+  stroke:#f4ad22;
+  stroke-width:17;
+  stroke-linecap:square;
+  stroke-linejoin:miter;
+  stroke-dasharray:430;
+  stroke-dashoffset:430;
+  animation:brand-yellow-draw 1.05s cubic-bezier(.55,0,.25,1) 1.55s forwards;
+}
+.brand-intro-wordmark{
+  width:100%;
+  margin-top:clamp(10px,2.4vw,22px);
+  text-align:center;
+  opacity:0;
+  transform:translateY(16px);
+  animation:brand-wordmark-appear .72s cubic-bezier(.2,.75,.25,1) 2.55s forwards;
+}
+.brand-intro-title{
+  color:#073d70;
+  font-family:Impact,"Arial Narrow","Roboto Condensed",sans-serif;
+  font-stretch:condensed;
+  font-size:clamp(34px,8.2vw,76px);
+  font-weight:900;
+  line-height:.98;
+  letter-spacing:clamp(1px,.45vw,4px);
+  white-space:nowrap;
+  transform:scaleX(.78);
+}
+.brand-intro-subtitle{
+  margin-top:clamp(8px,1.7vw,14px);
+  color:#263746;
+  font-family:"DM Sans",Arial,sans-serif;
+  font-size:clamp(12px,2.5vw,20px);
+  font-weight:600;
+  letter-spacing:clamp(4px,1.4vw,11px);
+  text-indent:clamp(4px,1.4vw,11px);
+}
+@keyframes brand-house-draw{to{stroke-dashoffset:0}}
+@keyframes brand-house-fill{to{opacity:1}}
+@keyframes brand-yellow-draw{to{stroke-dashoffset:0}}
+@keyframes brand-wordmark-appear{to{opacity:1;transform:translateY(0)}}
+@keyframes brand-intro-exit{to{opacity:0;visibility:hidden;pointer-events:none}}
+@media (max-width:480px){
+  .brand-intro-content{width:min(86vw,440px);transform:translateY(-2vh)}
+  .brand-intro-title{font-size:clamp(33px,10vw,48px);letter-spacing:1px}
+  .brand-intro-subtitle{font-size:12px;letter-spacing:5px;text-indent:5px}
+}
+@media (max-height:500px) and (orientation:landscape){
+  .brand-intro-content{width:min(58vw,360px);transform:none}
+  .brand-intro-wordmark{margin-top:6px}
+  .brand-intro-title{font-size:clamp(28px,7vh,42px)}
+  .brand-intro-subtitle{margin-top:5px;font-size:10px}
+}
+@media (prefers-reduced-motion:reduce){
+  .brand-intro{animation:brand-intro-exit .01s linear .01s forwards}
+  .intro-house-outline,.intro-house-fill,.intro-yellow-roof,.brand-intro-wordmark{
+    animation:none;stroke-dashoffset:0;opacity:1;transform:none
+  }
+}
+
+
+/* Correção: a abertura é controlada pelo React, não por um timeout CSS. */
+.brand-intro {
+  animation: none !important;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+.brand-intro.is-leaving {
+  animation: brand-intro-exit .65s ease forwards !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-intro {
+    animation: none !important;
+  }
+  .intro-house-outline,
+  .intro-house-fill,
+  .intro-yellow-roof,
+  .brand-intro-wordmark {
+    animation: none !important;
+    stroke-dashoffset: 0;
+    opacity: 1;
+    transform: none;
+  }
+  .brand-intro.is-leaving {
+    animation: brand-intro-exit .2s linear forwards !important;
+  }
+}

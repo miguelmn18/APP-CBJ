@@ -233,6 +233,7 @@ adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
     const listValues = [...values, limit, offset];
     const result = await query(`
       SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",
+        r."acquisitionType",r."houseStandard",
         COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
       FROM customer_requests r
       LEFT JOIN customer_documents d ON d."requestId"=r.id
@@ -260,9 +261,9 @@ adminRouter.get("/requests/:id", async (req: AdminRequest, res, next) => {
       uploadedAt: d.uploadedAt, viewUrl: await getPrivateFileUrl(d.fileKey)
     })));
     const { fileKey, ...safeItem } = item;
-    await audit(req, "REQUEST_VIEWED", req.params.id);
+    await audit(req, "REQUEST_VIEWED", String(req.params.id));
     if (docs.length) {
-      await audit(req, "DOCUMENT_LINKS_ISSUED", req.params.id, { documents: docs.length });
+      await audit(req, "DOCUMENT_LINKS_ISSUED", String(req.params.id), { documents: docs.length });
     }
     res.json({ ...safeItem, documents: docs });
   } catch (e) { next(e); }
@@ -284,7 +285,7 @@ adminRouter.patch("/requests/:id/status", async (req: AdminRequest, res, next) =
       [parsed.data.status, parsed.data.notes ?? null, req.params.id]
     );
     if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
-    await audit(req, `STATUS_${parsed.data.status}`, req.params.id, { previousStatus: before.rows[0].status, newStatus: parsed.data.status, notesChanged: parsed.data.notes !== undefined });
+    await audit(req, `STATUS_${parsed.data.status}`, String(req.params.id), { previousStatus: before.rows[0].status, newStatus: parsed.data.status, notesChanged: parsed.data.notes !== undefined });
     res.json(updated.rows[0]);
   } catch (e) { next(e); }
 });
@@ -360,7 +361,7 @@ adminRouter.patch("/users/:id/active", requireBoss, async (req: AdminRequest, re
     if (!parsed.data.active) {
       await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.params.id]);
     }
-    await audit(req, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", req.params.id);
+    await audit(req, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", String(req.params.id));
     res.json(result.rows[0]);
   } catch (e) { next(e); }
 });

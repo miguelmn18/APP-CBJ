@@ -72,10 +72,27 @@ export async function initDb() {
           CHECK (status IN ('RECEIVED','DOCUMENTS_PENDING','IN_REVIEW','CONTACTED','COMPLETED','REJECTED')),
         "receivedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         "contactDueAt" TIMESTAMPTZ NOT NULL,
+        "acquisitionType" VARCHAR(20),
+        "houseStandard" VARCHAR(20),
         notes TEXT,
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      -- Campos opcionais na criação da tabela para preservar solicitações antigas.
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "acquisitionType" VARCHAR(20);
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "houseStandard" VARCHAR(20);
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_acquisition_type_check') THEN
+          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_acquisition_type_check
+            CHECK ("acquisitionType" IS NULL OR "acquisitionType" IN ('FINANCING','CONSORTIUM'));
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_house_standard_check') THEN
+          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_house_standard_check
+            CHECK ("houseStandard" IS NULL OR "houseStandard" IN ('BASIC','STANDARD','HIGH_STANDARD'));
+        END IF;
+      END $$;
 
       CREATE TABLE IF NOT EXISTS document_types (
         id TEXT PRIMARY KEY,

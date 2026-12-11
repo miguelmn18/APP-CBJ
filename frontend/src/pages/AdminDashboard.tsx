@@ -16,6 +16,8 @@ type Dashboard = {
 type RequestItem = {
   id: string; fullName: string; phone: string; status: RequestStatus;
   receivedAt: string; contactDueAt: string;
+  acquisitionType: "FINANCING" | "CONSORTIUM" | null;
+  houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD" | null;
   documents: Array<{ id: string; originalName: string; status: string; documentType: { name: string } }>;
 };
 type RequestPage = { items: RequestItem[]; total: number; page: number; limit: number; pages: number };
@@ -293,7 +295,7 @@ export default function AdminDashboard() {
       <div className="request-list">
         {items.map(item => <button className="request-row" key={item.id} onClick={() => openRequest(item.id)}>
           <span className="avatar">{item.fullName.slice(0,1).toUpperCase()}</span>
-          <span className="request-main"><b>{item.fullName}</b><small>{item.phone} · {item.documents.length} documento(s) · {new Date(item.receivedAt).toLocaleDateString("pt-BR")}</small></span>
+          <span className="request-main"><b>{item.fullName}</b><small>{item.phone} · {item.acquisitionType === "FINANCING" ? "Financiamento" : item.acquisitionType === "CONSORTIUM" ? "Consórcio" : "Modalidade não informada"} · {item.houseStandard === "BASIC" ? "Casa básica" : item.houseStandard === "STANDARD" ? "Casa padrão" : item.houseStandard === "HIGH_STANDARD" ? "Alto padrão" : "Padrão não informado"} · {item.documents.length} documento(s) · {new Date(item.receivedAt).toLocaleDateString("pt-BR")}</small></span>
           <span className={`status-pill ${item.status.toLowerCase()}`}>{statusLabels[item.status]}</span><ExternalLink size={16}/>
         </button>)}
         {!items.length && <div className="empty-state">Nenhuma solicitação encontrada neste período.</div>}
@@ -395,7 +397,7 @@ export default function AdminDashboard() {
         {!users.some(u=>u.role === "STAFF") && <div className="empty-state">Nenhum funcionário cadastrado.</div>}
       </div>
       {activityUser && <div className="activity-history"><div className="panel-heading"><div><h3>Histórico: {activityUser.user.name}</h3><p>{activityUser.total} atividade(s) registrada(s)</p></div><button className="icon-button" onClick={()=>setActivityUser(null)}><X/></button></div>
-        {activityUser.items.map(item=><article className="activity-row" key={item.id}><div><b>{item.action}</b><small>{new Date(item.createdAt).toLocaleString("pt-BR")} · {item.route || "Ação interna"}</small>{item.entityId && <small>Registro: {item.entityId}</small>}{item.details?.page && <small>Tela: {String(item.details.page)}</small>}</div></article>)}
+        {activityUser.items.map(item=><article className="activity-row" key={item.id}><div><b>{item.action}</b><small>{new Date(item.createdAt).toLocaleString("pt-BR")} · {item.route || "Ação interna"}</small>{item.entityId && <small>Registro: {item.entityId}</small>}{item.details?.page !== undefined && item.details?.page !== null ? <small>Tela: {String(item.details.page)}</small> : null}</div></article>)}
         {!activityUser.items.length && <div className="empty-state">Nenhuma atividade registrada.</div>}
       </div>}
       <p className="funnel-privacy"><ShieldCheck size={15}/> O monitoramento registra eventos de uso do CBJLAJE, não acompanha outros sites, arquivos ou atividades fora do sistema.</p>
@@ -406,6 +408,10 @@ export default function AdminDashboard() {
         <div className="modal-head"><div><span className="eyebrow">DETALHES DA SOLICITAÇÃO</span><h2>{selected.fullName}</h2></div><button className="icon-button" onClick={() => setSelected(null)}><X/></button></div>
         <p>{selected.phone}</p>
         <div className="detail-meta"><span>Recebido: {new Date(selected.receivedAt).toLocaleString("pt-BR")}</span><span>Prazo: {new Date(selected.contactDueAt).toLocaleString("pt-BR")}</span></div>
+        <div className="request-choice-summary">
+          <div><small>Modalidade escolhida</small><b>{selected.acquisitionType === "FINANCING" ? "Casa financiada" : selected.acquisitionType === "CONSORTIUM" ? "Casa por consórcio" : "Não informada"}</b></div>
+          <div><small>Padrão da casa</small><b>{selected.houseStandard === "BASIC" ? "Básica" : selected.houseStandard === "STANDARD" ? "Padrão" : selected.houseStandard === "HIGH_STANDARD" ? "Alto padrão" : "Não informado"}</b></div>
+        </div>
         <h3>Documentos enviados</h3>
         {selected.documents.map(d => <a className="file-link" key={d.id} href={d.viewUrl} target="_blank" rel="noreferrer"><FileText size={18}/><span><b>{d.name}</b><small>{d.originalName}</small></span><ExternalLink size={16}/></a>)}
         <label className="field-label">Atualizar situação
