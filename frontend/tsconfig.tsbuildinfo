@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/Brand.tsx","./src/pages/AdminDashboard.tsx","./src/pages/AdminLogin.tsx","./src/pages/Home.tsx","./src/pages/Simulation.tsx"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/session.ts","./src/types.ts","./src/vite-env.d.ts","./src/components/brand.tsx","./src/components/brandintro.tsx","./src/pages/admindashboard.tsx","./src/pages/adminlogin.tsx","./src/pages/home.tsx","./src/pages/simulation.tsx"],"version":"5.9.3"}

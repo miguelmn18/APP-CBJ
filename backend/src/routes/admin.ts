@@ -6,7 +6,7 @@ import { z } from "zod";
 import { query } from "../db.js";
 import { env } from "../lib/env.js";
 import { requireAdmin, requireBoss, type AdminRequest } from "../middleware/auth.js";
-import { getPrivateFileUrl } from "../lib/storage.js";
+import { getPrivateFileUrl, deletePrivateFile } from "../lib/storage.js";
 
 export const adminRouter = Router();
 
@@ -21,6 +21,92 @@ function normalizePhone(value: string) {
 function isBoss(req: AdminRequest) { return req.admin?.role === "BOSS"; }
 function requestScope(req: AdminRequest) {
   return isBoss(req) ? "" : `r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
+}
+function digitsOnly(value: string) { return value.replace(/\D/g, ""); }
+function isValidCpf(value: string) {
+  const cpf = digitsOnly(value);
+  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(cpf[i]) * (10 - i);
+  let digit = (sum * 10) % 11;
+  if (digit === 10) digit = 0;
+  if (digit !== Number(cpf[9])) return false;
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += Number(cpf[i]) * (11 - i);
+  digit = (sum * 10) % 11;
+  if (digit === 10) digit = 0;
+  return digit === Number(cpf[10]);
+}
+function slugName(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+// Padrão de acesso dos vendedores:
+//   e-mail: sobrenome.nomecbjLAJE@gmail.com
+//   senha : <Inicial do nome em maiúscula>_jbc<inicial do sobrenome em minúscula>@2027
+// O e-mail é gravado em minúsculas (o login ignora maiúsculas/minúsculas);
+// "displayEmail" é apenas a forma de exibição pedida.
+function makeCredentials(firstName: string, lastName: string) {
+  const first = slugName(firstName);
+  const last = slugName(lastName);
+  if (!first || !last) throw new Error("Nome e sobrenome devem conter letras ou números.");
+  const local = `${last}.${first}cbjLAJE`;
+  return {
+    email: `${local}@gmail.com`.toLowerCase(),
+    displayEmail: `${local}@gmail.com`,
+    password: `${first[0].toUpperCase()}_jbc${last[0]}@2027`
+  };
+}
+
+async function audit(req: AdminRequest, action: string, entityId: string | null = null, details: Record<string, unknown> = {}) {
+  await query(
+    `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId",details,ip,"userAgent",route)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)`,
+    [randomUUID(), req.admin!.id, action, entityId, JSON.stringify(details), req.ip || null,
+      req.get("user-agent") || null, req.originalUrl || req.path]
+  );
+}
+
+const REQUEST_STATUSES = ["RECEIVED","DOCUMENTS_PENDING","IN_REVIEW","CONTACTED","COMPLETED","REJECTED"] as const;
+
+// Filtros compartilhados pela listagem, pela contagem e pela seleção em massa.
+// Retorna `error` quando algum filtro é inválido.
+function buildRequestFilters(req: AdminRequest, opts: { includeStatus: boolean }) {
+  const values: unknown[] = [];
+  const conditions: string[] = [];
+  if (!isBoss(req)) conditions.push(`r."receivedAt" >= NOW() - INTERVAL '168 hours'`);
+
+  const q = String(req.query.q || "").trim().slice(0, 100);
+  if (q) { values.push(`%${q}%`); conditions.push(`(r."fullName" ILIKE $${values.length} OR r.phone ILIKE $${values.length})`); }
+
+  if (opts.includeStatus) {
+    const statuses = String(req.query.status || "").split(",").map(v => v.trim()).filter(Boolean);
+    if (statuses.some(v => !(REQUEST_STATUSES as readonly string[]).includes(v))) return { error: "Filtro de status inválido." };
+    if (statuses.length) { values.push(statuses); conditions.push(`r.status = ANY($${values.length}::text[])`); }
+  }
+
+  const acquisitionType = String(req.query.acquisitionType || "");
+  if (acquisitionType) {
+    if (!["FINANCING","CONSORTIUM"].includes(acquisitionType)) return { error: "Filtro de modalidade inválido." };
+    values.push(acquisitionType); conditions.push(`r."acquisitionType"=$${values.length}`);
+  }
+  const houseStandard = String(req.query.houseStandard || "");
+  if (houseStandard) {
+    if (!["BASIC","STANDARD","HIGH_STANDARD"].includes(houseStandard)) return { error: "Filtro de padrão inválido." };
+    values.push(houseStandard); conditions.push(`r."houseStandard"=$${values.length}`);
+  }
+  // Datas no formato YYYY-MM-DD, interpretadas no fuso de Brasília.
+  const from = String(req.query.from || "");
+  const to = String(req.query.to || "");
+  if (from) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return { error: "Data inicial inválida." };
+    values.push(from); conditions.push(`r."receivedAt" >= ($${values.length}::date)::timestamp AT TIME ZONE 'America/Sao_Paulo'`);
+  }
+  if (to) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) return { error: "Data final inválida." };
+    values.push(to); conditions.push(`r."receivedAt" < (($${values.length}::date + 1)::timestamp) AT TIME ZONE 'America/Sao_Paulo'`);
+  }
+  return { values, where: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "" };
 }
 
 adminRouter.post("/login", async (req, res, next) => {
@@ -69,9 +155,9 @@ adminRouter.post("/login", async (req, res, next) => {
     });
 
     await query(
-      `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId")
-       VALUES ($1,$2,'LOGIN',$3)`,
-      [randomUUID(), admin.id, sessionId]
+      `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId",details,ip,"userAgent",route)
+       VALUES ($1,$2,'LOGIN',$3,'{}'::jsonb,$4,$5,'/admin/login')`,
+      [randomUUID(), admin.id, sessionId, req.ip || null, req.get("user-agent") || null]
     );
 
     res.json({
@@ -101,8 +187,7 @@ adminRouter.get("/me", async (req: AdminRequest, res, next) => {
 adminRouter.post("/logout", async (req: AdminRequest, res, next) => {
   try {
     await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE id=$1`, [req.admin!.sessionId]);
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGOUT',$3)`,
-      [randomUUID(), req.admin!.id, req.admin!.sessionId]);
+    await audit(req, "LOGOUT", req.admin!.sessionId);
     res.json({ message: "Sessão encerrada." });
   } catch (e) { next(e); }
 });
@@ -122,6 +207,7 @@ adminRouter.patch("/me/password", async (req: AdminRequest, res, next) => {
     await query(`UPDATE admins SET "passwordHash"=$1,"mustChangePassword"=FALSE,"tokenVersion"="tokenVersion"+1,"updatedAt"=NOW() WHERE id=$2`,
       [passwordHash, req.admin!.id]);
     await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.admin!.id]);
+    await audit(req, "PASSWORD_CHANGED", req.admin!.id);
     res.json({ message: "Senha alterada. Entre novamente com a nova senha." });
   } catch (e) { next(e); }
 });
@@ -179,27 +265,27 @@ adminRouter.get("/analytics/funnel", requireBoss, async (_req, res, next) => {
 
 adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
   try {
-    const q = String(req.query.q || "").trim().slice(0, 100);
-    const status = String(req.query.status || "");
     const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
     const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit || "25"), 10) || 25));
     const offset = (page - 1) * limit;
-    const values: unknown[] = [];
-    const conditions: string[] = [];
-    if (!isBoss(req)) conditions.push(`r."receivedAt" >= NOW() - INTERVAL '168 hours'`);
-    if (q) { values.push(`%${q}%`); conditions.push(`(r."fullName" ILIKE $${values.length} OR r.phone ILIKE $${values.length})`); }
-    if (status) {
-      if (!["RECEIVED","DOCUMENTS_PENDING","IN_REVIEW","CONTACTED","COMPLETED","REJECTED"].includes(status)) {
-        return res.status(400).json({ message: "Filtro de status inválido." });
-      }
-      values.push(status); conditions.push(`r.status=$${values.length}`);
-    }
-    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const filters = buildRequestFilters(req, { includeStatus: true });
+    if ("error" in filters) return res.status(400).json({ message: filters.error });
+    const { values, where } = filters;
+    // Contagem por situação ignora o filtro de status para alimentar as abas.
+    const base = buildRequestFilters(req, { includeStatus: false });
+    if ("error" in base) return res.status(400).json({ message: base.error });
+
     const countResult = await query(`SELECT COUNT(*)::int AS total FROM customer_requests r ${where}`, values);
+    const byStatus = await query(`SELECT r.status, COUNT(*)::int AS total FROM customer_requests r ${base.where} GROUP BY r.status`, base.values);
+    const counts: Record<string, number> = {};
+    for (const row of byStatus.rows) counts[row.status] = row.total;
+
     const listValues = [...values, limit, offset];
     const result = await query(`
-      SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",
-        COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
+      SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",r."updatedAt",
+        r."acquisitionType",r."houseStandard",
+        COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'isVerified',d.status='APPROVED','documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
       FROM customer_requests r
       LEFT JOIN customer_documents d ON d."requestId"=r.id
       LEFT JOIN document_types t ON t.id=d."documentTypeId"
@@ -207,7 +293,48 @@ adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
       GROUP BY r.id ORDER BY r."receivedAt" DESC
       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, listValues);
     res.json({ items: result.rows, total: countResult.rows[0].total, page, limit,
-      pages: Math.ceil(countResult.rows[0].total / limit) });
+      pages: Math.ceil(countResult.rows[0].total / limit), counts });
+  } catch (e) { next(e); }
+});
+
+// IDs de todos os registros que atendem aos filtros atuais (seleção em massa). Somente o chefe.
+adminRouter.get("/requests/ids", requireBoss, async (req: AdminRequest, res, next) => {
+  try {
+    const filters = buildRequestFilters(req, { includeStatus: true });
+    if ("error" in filters) return res.status(400).json({ message: filters.error });
+    const result = await query(`SELECT r.id FROM customer_requests r ${filters.where} ORDER BY r."receivedAt" DESC LIMIT 5000`, filters.values);
+    res.json({ ids: result.rows.map(r => r.id) });
+  } catch (e) { next(e); }
+});
+
+// Exclusão definitiva de solicitações e dos arquivos no armazenamento. Somente o chefe.
+async function deleteRequests(req: AdminRequest, ids: string[]) {
+  const files = await query(`SELECT d."fileKey" FROM customer_documents d WHERE d."requestId" = ANY($1::text[])`, [ids]);
+  const deleted = await query(`DELETE FROM customer_requests WHERE id = ANY($1::text[]) RETURNING id,"fullName",status`, [ids]);
+  let filesRemoved = 0, filesFailed = 0;
+  for (const row of files.rows) {
+    try { await deletePrivateFile(row.fileKey); filesRemoved++; }
+    catch (error) { filesFailed++; console.error("Falha ao apagar arquivo no armazenamento:", row.fileKey, error); }
+  }
+  for (const row of deleted.rows) {
+    await audit(req, "REQUEST_DELETED", row.id, { name: row.fullName, status: row.status });
+  }
+  return { deleted: deleted.rowCount ?? 0, filesRemoved, filesFailed };
+}
+
+adminRouter.post("/requests/bulk-delete", requireBoss, async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({ ids: z.array(z.string().min(1).max(100)).min(1).max(5000) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Selecione ao menos um registro para apagar." });
+    res.json(await deleteRequests(req, [...new Set(parsed.data.ids)]));
+  } catch (e) { next(e); }
+});
+
+adminRouter.delete("/requests/:id", requireBoss, async (req: AdminRequest, res, next) => {
+  try {
+    const result = await deleteRequests(req, [String(req.params.id)]);
+    if (!result.deleted) return res.status(404).json({ message: "Solicitação não encontrada." });
+    res.json(result);
   } catch (e) { next(e); }
 });
 
@@ -227,11 +354,9 @@ adminRouter.get("/requests/:id", async (req: AdminRequest, res, next) => {
       uploadedAt: d.uploadedAt, viewUrl: await getPrivateFileUrl(d.fileKey)
     })));
     const { fileKey, ...safeItem } = item;
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'REQUEST_VIEWED',$3)`,
-      [randomUUID(), req.admin!.id, req.params.id]);
+    await audit(req, "REQUEST_VIEWED", String(req.params.id));
     if (docs.length) {
-      await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'DOCUMENT_LINKS_ISSUED',$3)`,
-        [randomUUID(), req.admin!.id, req.params.id]);
+      await audit(req, "DOCUMENT_LINKS_ISSUED", String(req.params.id), { documents: docs.length });
     }
     res.json({ ...safeItem, documents: docs });
   } catch (e) { next(e); }
@@ -255,8 +380,7 @@ adminRouter.patch("/requests/:requestId/documents/:documentId/verification", asy
     `, [parsed.data.verified ? "APPROVED" : "UPLOADED", parsed.data.verified, req.admin!.id, req.params.documentId, req.params.requestId]);
 
     if (!result.rowCount) return res.status(404).json({ message: "Documento não encontrado ou fora do período de acesso da sua conta." });
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
-      [randomUUID(), req.admin!.id, parsed.data.verified ? "DOCUMENT_VERIFIED" : "DOCUMENT_UNVERIFIED", req.params.documentId]);
+    await audit(req, parsed.data.verified ? "DOCUMENT_VERIFIED" : "DOCUMENT_UNVERIFIED", String(req.params.documentId), { requestId: req.params.requestId });
     const summary = await query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='APPROVED')::int AS verified FROM customer_documents WHERE "requestId"=$1`, [req.params.requestId]);
     res.json({ ...result.rows[0], allDocumentsVerified: summary.rows[0].total > 0 && summary.rows[0].total === summary.rows[0].verified });
   } catch (e) { next(e); }
@@ -292,8 +416,7 @@ adminRouter.put("/settings/whatsapp", requireBoss, async (req: AdminRequest, res
       VALUES ('whatsapp_contact',$1::jsonb,$2,NOW())
       ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,"updatedBy"=EXCLUDED."updatedBy","updatedAt"=NOW()
     `, [JSON.stringify(value), req.admin!.id]);
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'WHATSAPP_SETTINGS_UPDATED','whatsapp_contact')`,
-      [randomUUID(), req.admin!.id]);
+    await audit(req, "WHATSAPP_SETTINGS_UPDATED", "whatsapp_contact");
     res.json(value);
   } catch (e) { next(e); }
 });
@@ -306,14 +429,15 @@ adminRouter.patch("/requests/:id/status", async (req: AdminRequest, res, next) =
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Status inválido." });
     const scopeCondition = isBoss(req) ? "" : `AND "receivedAt" >= NOW() - INTERVAL '168 hours'`;
+    const before = await query(`SELECT status FROM customer_requests WHERE id=$1 ${scopeCondition}`, [req.params.id]);
+    if (!before.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
     const updated = await query(
       `UPDATE customer_requests SET status=$1,notes=COALESCE($2,notes),"updatedAt"=NOW()
        WHERE id=$3 ${scopeCondition} RETURNING id,status,notes`,
       [parsed.data.status, parsed.data.notes ?? null, req.params.id]
     );
     if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
-      [randomUUID(), req.admin!.id, `STATUS_${parsed.data.status}`, req.params.id]);
+    await audit(req, `STATUS_${parsed.data.status}`, String(req.params.id), { previousStatus: before.rows[0].status, newStatus: parsed.data.status });
     res.json(updated.rows[0]);
   } catch (e) { next(e); }
 });
@@ -322,8 +446,8 @@ adminRouter.patch("/requests/:id/status", async (req: AdminRequest, res, next) =
 adminRouter.get("/users", requireBoss, async (_req, res, next) => {
   try {
     const result = await query(`
-      SELECT a.id,a.name,a.email,a.phone,a.role,a.active,a."phoneVerifiedAt",
-        a."mustChangePassword",a."createdAt",creator.name AS "createdByName"
+      SELECT a.id,a.name,a.email,a.phone,a.cpf,a.state,a.city,a.street,a."addressComplement",
+        a.role,a.active,a."phoneVerifiedAt",a."mustChangePassword",a."createdAt",creator.name AS "createdByName"
       FROM admins a LEFT JOIN admins creator ON creator.id=a."createdBy"
       ORDER BY a."createdAt" DESC
     `);
@@ -334,28 +458,40 @@ adminRouter.get("/users", requireBoss, async (_req, res, next) => {
 adminRouter.post("/users", requireBoss, async (req: AdminRequest, res, next) => {
   try {
     const parsed = z.object({
-      name: z.string().trim().min(2).max(120),
-      email: z.string().trim().email().max(255),
+      firstName: z.string().trim().min(1).max(60),
+      lastName: z.string().trim().min(1).max(60),
+      cpf: z.string().trim().min(11).max(14),
       phone: phoneSchema,
-      password: z.string().min(12).max(100)
+      state: z.string().trim().min(2).max(80),
+      city: z.string().trim().min(2).max(120),
+      street: z.string().trim().min(2).max(500),
+      addressComplement: z.string().optional().default("")
     }).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ message: "Informe nome, e-mail, telefone e senha inicial (mínimo 12 caracteres)." });
+    if (!parsed.success) return res.status(400).json({ message: "Preencha todos os campos obrigatórios do funcionário." });
+    const data = parsed.data;
+    const cpf = digitsOnly(data.cpf);
+    if (!isValidCpf(cpf)) return res.status(400).json({ message: "CPF inválido. Confira os números informados." });
     let phone: string;
-    try { phone = normalizePhone(parsed.data.phone); }
+    try { phone = normalizePhone(data.phone); }
     catch (e: any) { return res.status(400).json({ message: e.message }); }
 
-    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+    let credentials: ReturnType<typeof makeCredentials>;
+    try { credentials = makeCredentials(data.firstName, data.lastName); }
+    catch (e: any) { return res.status(400).json({ message: e.message }); }
+
+    const fullName = `${data.firstName} ${data.lastName}`.trim();
+    const passwordHash = await bcrypt.hash(credentials.password, 12);
     const id = randomUUID();
     const result = await query(`
-      INSERT INTO admins (id,email,"passwordHash",name,phone,role,active,"createdBy","mustChangePassword")
-      VALUES ($1,$2,$3,$4,$5,'STAFF',TRUE,$6,TRUE)
-      RETURNING id,name,email,phone,role,active,"mustChangePassword","createdAt"
-    `, [id, parsed.data.email.toLowerCase(), passwordHash, parsed.data.name, phone, req.admin!.id]);
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'ADMIN_CREATED',$3)`,
-      [randomUUID(), req.admin!.id, id]);
-    res.status(201).json(result.rows[0]);
+      INSERT INTO admins (id,email,"passwordHash",name,phone,cpf,state,city,street,"addressComplement",role,active,"createdBy","mustChangePassword")
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STAFF',TRUE,$11,TRUE)
+      RETURNING id,name,email,phone,cpf,state,city,street,"addressComplement",role,active,"mustChangePassword","createdAt"
+    `, [id, credentials.email, passwordHash, fullName, phone, cpf, data.state, data.city, data.street,
+      data.addressComplement, req.admin!.id]);
+    await audit(req, "ADMIN_CREATED", id, { name: fullName, email: credentials.email, cpf });
+    res.status(201).json({ ...result.rows[0], displayEmail: credentials.displayEmail, initialPassword: credentials.password });
   } catch (e: any) {
-    if (e.code === "23505") return res.status(409).json({ message: "Já existe uma conta com esse e-mail ou telefone." });
+    if (e.code === "23505") return res.status(409).json({ message: "Já existe um funcionário com esse e-mail, CPF ou telefone." });
     next(e);
   }
 });
@@ -378,9 +514,66 @@ adminRouter.patch("/users/:id/active", requireBoss, async (req: AdminRequest, re
     if (!parsed.data.active) {
       await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.params.id]);
     }
-    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
-      [randomUUID(), req.admin!.id, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", req.params.id]);
+    await audit(req, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", String(req.params.id));
     res.json(result.rows[0]);
+  } catch (e) { next(e); }
+});
+
+// Presença, navegação e trilha de auditoria: somente o BOSS pode consultar.
+adminRouter.post("/heartbeat", async (req: AdminRequest, res, next) => {
+  try {
+    await query(`UPDATE admin_sessions SET "lastSeenAt"=NOW() WHERE id=$1 AND "revokedAt" IS NULL`, [req.admin!.sessionId]);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+adminRouter.post("/activity/navigation", async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({
+      page: z.string().trim().min(1).max(120),
+      requestId: z.string().max(100).optional()
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Identificação da tela inválida." });
+    await audit(req, "NAVIGATION", parsed.data.requestId ?? null, { page: parsed.data.page });
+    res.status(201).json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+adminRouter.get("/monitoring/summary", requireBoss, async (_req, res, next) => {
+  try {
+    const online = await query(`
+      SELECT DISTINCT ON (a.id) a.id,a.name,a.email,a.role,s."lastSeenAt",s."createdAt" AS "sessionStartedAt"
+      FROM admin_sessions s JOIN admins a ON a.id=s."adminId"
+      WHERE a.role='STAFF' AND a.active=TRUE AND s."revokedAt" IS NULL
+        AND s."expiresAt">NOW() AND s."lastSeenAt">NOW()-INTERVAL '2 minutes'
+      ORDER BY a.id,s."lastSeenAt" DESC
+    `);
+    const today = await query(`
+      SELECT COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE l.action='LOGIN')::int AS logins,
+        COUNT(*) FILTER (WHERE l.action='NAVIGATION')::int AS navigations,
+        COUNT(*) FILTER (WHERE l.action LIKE 'STATUS_%')::int AS "recordChanges"
+      FROM admin_audit_logs l JOIN admins a ON a.id=l."adminId"
+      WHERE a.role='STAFF' AND l."createdAt">=DATE_TRUNC('day',NOW())
+    `);
+    res.json({ online: online.rows, today: { ...today.rows[0], accountChanges: 0 } });
+  } catch (e) { next(e); }
+});
+
+adminRouter.get("/monitoring/:id", requireBoss, async (req, res, next) => {
+  try {
+    const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || "50"), 10) || 50));
+    const offset = (page - 1) * limit;
+    const exists = await query(`SELECT id,name,email,role FROM admins WHERE id=$1 AND role='STAFF'`, [req.params.id]);
+    if (!exists.rowCount) return res.status(404).json({ message: "Funcionário não encontrado." });
+    const result = await query(`
+      SELECT l.id,l.action,l."entityId",l.details,l.ip,l."userAgent",l.route,l."createdAt"
+      FROM admin_audit_logs l WHERE l."adminId"=$1
+      ORDER BY l."createdAt" DESC LIMIT $2 OFFSET $3
+    `, [req.params.id, limit, offset]);
+    const count = await query(`SELECT COUNT(*)::int AS total FROM admin_audit_logs WHERE "adminId"=$1`, [req.params.id]);
+    res.json({ user: exists.rows[0], items: result.rows, total: count.rows[0].total, page, limit });
   } catch (e) { next(e); }
 });
 

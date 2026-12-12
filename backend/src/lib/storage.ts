@@ -2,7 +2,8 @@ import {
   S3Client,
   PutObjectCommand,
   GetObjectCommand,
-  HeadObjectCommand
+  HeadObjectCommand,
+  DeleteObjectCommand
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { storageConfig, storageConfigured } from "./env.js";
@@ -75,4 +76,13 @@ export async function getPrivateFileUrl(key: string) {
   });
 
   return getSignedUrl(getClient(), command, { expiresIn: 180 });
+}
+
+export async function deletePrivateFile(key: string) {
+  await getClient().send(
+    new DeleteObjectCommand({
+      Bucket: storageConfig.bucket!,
+      Key: key
+    })
+  );
 }

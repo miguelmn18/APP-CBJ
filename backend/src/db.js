@@ -51,6 +51,11 @@ export async function initDb() {
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "createdBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "mustChangePassword" BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS cpf VARCHAR(14);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS state VARCHAR(80);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS city VARCHAR(120);
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS street TEXT;
+      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "addressComplement" TEXT;
 
       CREATE TABLE IF NOT EXISTS customer_requests (
         id TEXT PRIMARY KEY,
@@ -58,6 +63,8 @@ export async function initDb() {
         phone VARCHAR(20) NOT NULL,
         "privacyAccepted" BOOLEAN NOT NULL DEFAULT FALSE,
         "privacyVersion" VARCHAR(30),
+        "acquisitionType" VARCHAR(20),
+        "houseStandard" VARCHAR(20),
         status VARCHAR(30) NOT NULL DEFAULT 'RECEIVED'
           CHECK (status IN ('RECEIVED','DOCUMENTS_PENDING','IN_REVIEW','CONTACTED','COMPLETED','REJECTED')),
         "receivedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -66,6 +73,21 @@ export async function initDb() {
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      -- Campos opcionais na criação da tabela para preservar solicitações antigas.
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "acquisitionType" VARCHAR(20);
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "houseStandard" VARCHAR(20);
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_acquisition_type_check') THEN
+          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_acquisition_type_check
+            CHECK ("acquisitionType" IS NULL OR "acquisitionType" IN ('FINANCING','CONSORTIUM'));
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_house_standard_check') THEN
+          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_house_standard_check
+            CHECK ("houseStandard" IS NULL OR "houseStandard" IN ('BASIC','STANDARD','HIGH_STANDARD'));
+        END IF;
+      END $$;
 
       CREATE TABLE IF NOT EXISTS document_types (
         id TEXT PRIMARY KEY,
@@ -109,6 +131,11 @@ export async function initDb() {
         "entityId" TEXT,
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS ip VARCHAR(80);
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS "userAgent" TEXT;
+      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS route TEXT;
 
       CREATE TABLE IF NOT EXISTS admin_phone_verifications (
         id TEXT PRIMARY KEY,
@@ -156,6 +183,9 @@ export async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");
       CREATE INDEX IF NOT EXISTS idx_public_funnel_created ON public_funnel_events("createdAt" DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_cpf_unique ON admins(cpf) WHERE cpf IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs("createdAt" DESC);
+      CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_logs(action, "createdAt" DESC);
     `);
 
     const initialTypes = [

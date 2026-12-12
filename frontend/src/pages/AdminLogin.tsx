@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LockKeyhole } from "lucide-react";
 import Brand from "../components/Brand";
 import { api } from "../api";
+import { getAdminToken, getRememberedEmail, saveAdminSession } from "../session";
 
 type LoginResponse = {
   token: string;
@@ -16,11 +17,16 @@ type LoginResponse = {
 };
 
 export default function AdminLogin() {
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(getRememberedEmail());
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
+
+  // Se já existe uma sessão salva e válida, entra direto no painel.
+  useEffect(() => {
+    if (getAdminToken()) navigate("/admin/painel", { replace: true });
+  }, []);
 
   async function login(e: React.FormEvent) {
     e.preventDefault();
@@ -33,12 +39,7 @@ export default function AdminLogin() {
         body: JSON.stringify({ email, password })
       });
 
-      sessionStorage.setItem("adminToken", data.token);
-      sessionStorage.setItem("adminId", data.admin.id);
-      sessionStorage.setItem("adminName", data.admin.name);
-      sessionStorage.setItem("adminEmail", data.admin.email);
-      sessionStorage.setItem("adminRole", data.admin.role);
-      sessionStorage.setItem("adminMustChangePassword", String(data.admin.mustChangePassword));
+      saveAdminSession(data);
 
       navigate("/admin/painel");
     } catch (e: any) {
