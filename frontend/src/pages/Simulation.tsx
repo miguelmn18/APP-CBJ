@@ -42,6 +42,12 @@ export default function Simulation() {
   const [types, setTypes] = useState<DocumentType[]>([]);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const phoneDigits = phone.replace(/\D/g, "").slice(0, 11);
+  const formattedPhone = phoneDigits.length <= 2 ? phoneDigits : phoneDigits.length <= 6
+    ? `(${phoneDigits.slice(0, 2)}) ${phoneDigits.slice(2)}`
+    : phoneDigits.length <= 10
+      ? `(${phoneDigits.slice(0, 2)}) ${phoneDigits.slice(2, 6)}-${phoneDigits.slice(6)}`
+      : `(${phoneDigits.slice(0, 2)}) ${phoneDigits.slice(2, 7)}-${phoneDigits.slice(7)}`;
   const [acquisitionType, setAcquisitionType] = useState<"FINANCING" | "CONSORTIUM" | "">("");
   const [houseStandard, setHouseStandard] = useState<"BASIC" | "STANDARD" | "HIGH_STANDARD" | "">("");
   const [picked, setPicked] = useState<Record<string, Picked>>({});
@@ -163,7 +169,7 @@ export default function Simulation() {
   async function submit() {
     setError("");
     if (!acquisitionType || !houseStandard) return setError("Selecione a modalidade e o padrão da casa.");
-    if (!name.trim() || phone.replace(/\D/g, "").length < 10) return setError("Informe seu nome completo e um telefone válido.");
+    if (!name.trim() || phoneDigits.length < 10) return setError("Informe seu nome completo e um telefone válido.");
     if (!accepted) return setError("É necessário ler e aceitar o aviso de privacidade.");
     const incomplete = getIncompleteDocuments();
     if (incomplete.length) return setError(`Complete os documentos: ${incomplete.map(m => m.name).join(", ")}. ${isMobile ? "Envie frente e verso de cada documento iniciado." : "Envie um PDF com frente e verso de cada documento obrigatório."}`);
@@ -184,7 +190,7 @@ export default function Simulation() {
         method: "POST",
         body: JSON.stringify({
           fullName: name,
-          phone,
+          phone: `+55${phoneDigits}`,
           acquisitionType,
           houseStandard,
           privacyAccepted: true,
@@ -228,7 +234,7 @@ export default function Simulation() {
   if (done) return <main className="flow-shell"><section className="success-card">
     <div className="success-icon"><Check size={36}/></div><span className="eyebrow">ENVIO CONCLUÍDO</span>
     <h1>Recebemos sua documentação!</h1>
-    <p>A equipe da empresa entrará em contato em até <b>48 horas</b>, pelo telefone informado.</p>
+    <p>Sua documentação foi recebida. Você receberá uma notificação em até <b>48 horas</b> com o resultado da análise, pelo telefone informado.</p>
     <div className="success-detail"><ShieldCheck/> Seus documentos foram enviados para análise em ambiente privado.</div>
     <button className="primary-button full" onClick={() => navigate("/")}>Voltar ao início</button>
   </section></main>;
@@ -288,9 +294,12 @@ export default function Simulation() {
     {step === 2 && <section className="flow-content">
       <span className="eyebrow">SEUS DADOS</span><h1>Como podemos<br/>falar com você?</h1><p className="muted">Informe seus dados para identificar sua solicitação.</p>
       <label className="field-label">Nome completo<input value={name} onChange={e => setName(e.target.value)} placeholder="Digite seu nome completo" autoComplete="name"/></label>
-      <label className="field-label">Telefone / WhatsApp<input value={phone} onChange={e => setPhone(e.target.value)} placeholder="(00) 00000-0000" inputMode="tel" autoComplete="tel"/></label>
+      <label className="field-label">Telefone / WhatsApp
+        <div className="phone-input-group"><span className="phone-country-code">+55</span><input value={formattedPhone} onChange={e => setPhone(e.target.value.replace(/\D/g, "").slice(0, 11))} placeholder="(00) 00000-0000" inputMode="numeric" autoComplete="tel-national" aria-label="DDD e número de telefone"/></div>
+        <small className="field-hint">Informe somente o DDD e o número do celular.</small>
+      </label>
       <label className="consent"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/><span>Li e concordo com o <a href="/privacidade.html" target="_blank">aviso de privacidade</a> e autorizo o uso dos dados para análise e contato sobre esta solicitação.</span></label>
-      <button className="primary-button full" onClick={() => { if (name.trim().length < 3 || phone.replace(/\D/g, "").length < 10 || !accepted) setError("Preencha seu nome, telefone e aceite o aviso de privacidade."); else setStep(3); }}>Continuar <ChevronRight size={18}/></button>
+      <button className="primary-button full" onClick={() => { if (name.trim().length < 3 || phoneDigits.length < 10 || !accepted) setError("Preencha seu nome, telefone e aceite o aviso de privacidade."); else setStep(3); }}>Continuar <ChevronRight size={18}/></button>
     </section>}
     {step === 3 && <section className="flow-content">
       <span className="eyebrow">DOCUMENTAÇÃO</span><h1>Agora, seus<br/>documentos.</h1>
@@ -321,7 +330,7 @@ export default function Simulation() {
     </section>}
     {step === 4 && <section className="flow-content">
       <span className="eyebrow">REVISÃO FINAL</span><h1>Está tudo<br/>pronto?</h1><p className="muted">Confira seus dados e documentos antes de enviar.</p>
-      <div className="review-card"><div><UserRound/><span><small>Nome</small><b>{name}</b></span></div><div><span className="review-spacer"/><span><small>Telefone</small><b>{phone}</b></span></div><div><span className="review-spacer"/><span><small>Modalidade</small><b>{acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio"}</b></span></div><div><span className="review-spacer"/><span><small>Padrão da casa</small><b>{houseStandard === "BASIC" ? "Básica" : houseStandard === "STANDARD" ? "Padrão" : "Alto padrão"}</b></span></div></div>
+      <div className="review-card"><div><UserRound/><span><small>Nome</small><b>{name}</b></span></div><div><span className="review-spacer"/><span><small>Telefone</small><b>+55 {formattedPhone}</b></span></div><div><span className="review-spacer"/><span><small>Modalidade</small><b>{acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio"}</b></span></div><div><span className="review-spacer"/><span><small>Padrão da casa</small><b>{houseStandard === "BASIC" ? "Básica" : houseStandard === "STANDARD" ? "Padrão" : "Alto padrão"}</b></span></div></div>
       <div className="review-card">{Object.values(picked).map(item => <div key={item.type.id}><FileText/><span><small>Documento</small><b>{item.type.name} — {isMobile ? `${item.front ? "Frente" : ""}${item.front && item.back ? " e " : ""}${item.back ? "Verso" : ""}` : "PDF frente e verso"}</b></span><Check className="review-check"/></div>)}</div>
       <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e a equipe terá até 48 horas para entrar em contato.</div>
       <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos ao ambiente seguro..." : "Enviar documentação"} <ArrowIcon/></button>

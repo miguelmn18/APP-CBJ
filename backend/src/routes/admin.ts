@@ -19,40 +19,6 @@ function normalizePhone(value: string) {
   throw new Error("Informe o telefone com DDD e código do país. Exemplo: +5583999999999.");
 }
 function isBoss(req: AdminRequest) { return req.admin?.role === "BOSS"; }
-
-function digitsOnly(value: string) { return value.replace(/\D/g, ""); }
-function isValidCpf(value: string) {
-  const cpf = digitsOnly(value);
-  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
-  let sum = 0;
-  for (let i = 0; i < 9; i++) sum += Number(cpf[i]) * (10 - i);
-  let digit = (sum * 10) % 11; if (digit === 10) digit = 0;
-  if (digit !== Number(cpf[9])) return false;
-  sum = 0;
-  for (let i = 0; i < 10; i++) sum += Number(cpf[i]) * (11 - i);
-  digit = (sum * 10) % 11; if (digit === 10) digit = 0;
-  return digit === Number(cpf[10]);
-}
-function slugName(value: string) {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-function makeCredentials(firstName: string, lastName: string) {
-  const first = slugName(firstName);
-  const last = slugName(lastName);
-  const email = `${first}${last}adm.cbj@gmail.com`;
-  if (!first || !last) throw new Error("Nome e sobrenome devem conter letras ou números.");
-  const password = `${last[0].toUpperCase()}.${last.slice(1)}_${first}@${new Date().getFullYear()}`;
-  return { email, password };
-}
-async function audit(req: AdminRequest, action: string, entityId: string | null = null, details: Record<string, unknown> = {}) {
-  await query(
-    `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId",details,ip,"userAgent",route)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)`,
-    [randomUUID(), req.admin!.id, action, entityId, JSON.stringify(details), req.ip || null,
-      req.get("user-agent") || null, req.originalUrl || req.path]
-  );
-}
-
 function requestScope(req: AdminRequest) {
   return isBoss(req) ? "" : `r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
 }
@@ -103,9 +69,9 @@ adminRouter.post("/login", async (req, res, next) => {
     });
 
     await query(
-      `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId",details,ip,"userAgent",route)
-       VALUES ($1,$2,'LOGIN',$3,'{}'::jsonb,$4,$5,'/admin/login')`,
-      [randomUUID(), admin.id, sessionId, req.ip || null, req.get("user-agent") || null]
+      `INSERT INTO admin_audit_logs (id,"adminId",action,"entityId")
+       VALUES ($1,$2,'LOGIN',$3)`,
+      [randomUUID(), admin.id, sessionId]
     );
 
     res.json({
@@ -135,7 +101,8 @@ adminRouter.get("/me", async (req: AdminRequest, res, next) => {
 adminRouter.post("/logout", async (req: AdminRequest, res, next) => {
   try {
     await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE id=$1`, [req.admin!.sessionId]);
-    await audit(req, "LOGOUT", req.admin!.sessionId);
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'LOGOUT',$3)`,
+      [randomUUID(), req.admin!.id, req.admin!.sessionId]);
     res.json({ message: "Sessão encerrada." });
   } catch (e) { next(e); }
 });
@@ -155,7 +122,6 @@ adminRouter.patch("/me/password", async (req: AdminRequest, res, next) => {
     await query(`UPDATE admins SET "passwordHash"=$1,"mustChangePassword"=FALSE,"tokenVersion"="tokenVersion"+1,"updatedAt"=NOW() WHERE id=$2`,
       [passwordHash, req.admin!.id]);
     await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.admin!.id]);
-    await audit(req, "PASSWORD_CHANGED", req.admin!.id);
     res.json({ message: "Senha alterada. Entre novamente com a nova senha." });
   } catch (e) { next(e); }
 });
@@ -233,7 +199,6 @@ adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
     const listValues = [...values, limit, offset];
     const result = await query(`
       SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",
-        r."acquisitionType",r."houseStandard",
         COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
       FROM customer_requests r
       LEFT JOIN customer_documents d ON d."requestId"=r.id
@@ -253,19 +218,83 @@ adminRouter.get("/requests/:id", async (req: AdminRequest, res, next) => {
     const item = requestResult.rows[0];
     if (!item) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
     const docsResult = await query(`
-      SELECT d.id,d."originalName",d.status,d."uploadedAt",d."fileKey",t.name
+      SELECT d.id,d."originalName",d.status,d."uploadedAt",d."fileKey",d."mimeType",d."verifiedAt",d."verifiedBy",t.name
       FROM customer_documents d JOIN document_types t ON t.id=d."documentTypeId"
       WHERE d."requestId"=$1`, [req.params.id]);
     const docs = await Promise.all(docsResult.rows.map(async d => ({
       id: d.id, name: d.name, originalName: d.originalName, status: d.status,
+      mimeType: d.mimeType, isVerified: d.status === "APPROVED", verifiedAt: d.verifiedAt,
       uploadedAt: d.uploadedAt, viewUrl: await getPrivateFileUrl(d.fileKey)
     })));
     const { fileKey, ...safeItem } = item;
-    await audit(req, "REQUEST_VIEWED", String(req.params.id));
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'REQUEST_VIEWED',$3)`,
+      [randomUUID(), req.admin!.id, req.params.id]);
     if (docs.length) {
-      await audit(req, "DOCUMENT_LINKS_ISSUED", String(req.params.id), { documents: docs.length });
+      await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'DOCUMENT_LINKS_ISSUED',$3)`,
+        [randomUUID(), req.admin!.id, req.params.id]);
     }
     res.json({ ...safeItem, documents: docs });
+  } catch (e) { next(e); }
+});
+
+// Conferência individual dos documentos. O contato só é liberado no painel
+// quando todos os documentos da solicitação estiverem marcados como verificados.
+adminRouter.patch("/requests/:requestId/documents/:documentId/verification", async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({ verified: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Informe se o documento foi verificado." });
+
+    const scopeCondition = isBoss(req) ? "" : `AND r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
+    const result = await query(`
+      UPDATE customer_documents d
+      SET status=$1, "verifiedAt"=CASE WHEN $2 THEN NOW() ELSE NULL END,
+          "verifiedBy"=CASE WHEN $2 THEN $3 ELSE NULL END
+      FROM customer_requests r
+      WHERE d.id=$4 AND d."requestId"=$5 AND r.id=d."requestId" ${scopeCondition}
+      RETURNING d.id,d.status,d."verifiedAt",d."verifiedBy"
+    `, [parsed.data.verified ? "APPROVED" : "UPLOADED", parsed.data.verified, req.admin!.id, req.params.documentId, req.params.requestId]);
+
+    if (!result.rowCount) return res.status(404).json({ message: "Documento não encontrado ou fora do período de acesso da sua conta." });
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
+      [randomUUID(), req.admin!.id, parsed.data.verified ? "DOCUMENT_VERIFIED" : "DOCUMENT_UNVERIFIED", req.params.documentId]);
+    const summary = await query(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='APPROVED')::int AS verified FROM customer_documents WHERE "requestId"=$1`, [req.params.requestId]);
+    res.json({ ...result.rows[0], allDocumentsVerified: summary.rows[0].total > 0 && summary.rows[0].total === summary.rows[0].verified });
+  } catch (e) { next(e); }
+});
+
+// Configuração de contato WhatsApp: o link wa.me abre o WhatsApp instalado
+// e exige que o administrador confirme o envio manualmente.
+const DEFAULT_WHATSAPP_MESSAGE = "Olá, {{nome}}! Aqui é da Casa da Laje. Sua documentação foi conferida e gostaríamos de conversar sobre o resultado da análise da sua solicitação.";
+
+adminRouter.get("/settings/whatsapp", async (_req, res, next) => {
+  try {
+    const result = await query(`SELECT value FROM admin_settings WHERE key='whatsapp_contact'`);
+    const value = result.rows[0]?.value || {};
+    res.json({ phone: value.phone || "", message: value.message || DEFAULT_WHATSAPP_MESSAGE });
+  } catch (e) { next(e); }
+});
+
+adminRouter.put("/settings/whatsapp", requireBoss, async (req: AdminRequest, res, next) => {
+  try {
+    const parsed = z.object({
+      phone: z.string().trim().max(20).default(""),
+      message: z.string().trim().min(5).max(1000)
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: "Informe uma mensagem válida (até 1.000 caracteres)." });
+    const digits = parsed.data.phone.replace(/\D/g, "");
+    if (digits && !([10,11,12,13].includes(digits.length))) {
+      return res.status(400).json({ message: "Informe o número da empresa com DDD e código do país, ou deixe em branco." });
+    }
+    const phone = digits ? (digits.startsWith("55") ? `+${digits}` : `+55${digits}`) : "";
+    const value = { phone, message: parsed.data.message };
+    await query(`
+      INSERT INTO admin_settings (key,value,"updatedBy","updatedAt")
+      VALUES ('whatsapp_contact',$1::jsonb,$2,NOW())
+      ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,"updatedBy"=EXCLUDED."updatedBy","updatedAt"=NOW()
+    `, [JSON.stringify(value), req.admin!.id]);
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'WHATSAPP_SETTINGS_UPDATED','whatsapp_contact')`,
+      [randomUUID(), req.admin!.id]);
+    res.json(value);
   } catch (e) { next(e); }
 });
 
@@ -277,15 +306,14 @@ adminRouter.patch("/requests/:id/status", async (req: AdminRequest, res, next) =
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: "Status inválido." });
     const scopeCondition = isBoss(req) ? "" : `AND "receivedAt" >= NOW() - INTERVAL '168 hours'`;
-    const before = await query(`SELECT status,notes FROM customer_requests WHERE id=$1 ${scopeCondition}`, [req.params.id]);
-    if (!before.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
     const updated = await query(
       `UPDATE customer_requests SET status=$1,notes=COALESCE($2,notes),"updatedAt"=NOW()
        WHERE id=$3 ${scopeCondition} RETURNING id,status,notes`,
       [parsed.data.status, parsed.data.notes ?? null, req.params.id]
     );
     if (!updated.rowCount) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
-    await audit(req, `STATUS_${parsed.data.status}`, String(req.params.id), { previousStatus: before.rows[0].status, newStatus: parsed.data.status, notesChanged: parsed.data.notes !== undefined });
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
+      [randomUUID(), req.admin!.id, `STATUS_${parsed.data.status}`, req.params.id]);
     res.json(updated.rows[0]);
   } catch (e) { next(e); }
 });
@@ -294,8 +322,8 @@ adminRouter.patch("/requests/:id/status", async (req: AdminRequest, res, next) =
 adminRouter.get("/users", requireBoss, async (_req, res, next) => {
   try {
     const result = await query(`
-      SELECT a.id,a.name,a.email,a.phone,a.cpf,a.state,a.city,a.street,a."addressComplement",
-        a.role,a.active,a."phoneVerifiedAt",a."mustChangePassword",a."createdAt",creator.name AS "createdByName"
+      SELECT a.id,a.name,a.email,a.phone,a.role,a.active,a."phoneVerifiedAt",
+        a."mustChangePassword",a."createdAt",creator.name AS "createdByName"
       FROM admins a LEFT JOIN admins creator ON creator.id=a."createdBy"
       ORDER BY a."createdAt" DESC
     `);
@@ -306,39 +334,28 @@ adminRouter.get("/users", requireBoss, async (_req, res, next) => {
 adminRouter.post("/users", requireBoss, async (req: AdminRequest, res, next) => {
   try {
     const parsed = z.object({
-      firstName: z.string().trim().min(1).max(60),
-      lastName: z.string().trim().min(1).max(60),
-      cpf: z.string().trim().min(11).max(14),
+      name: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(255),
       phone: phoneSchema,
-      state: z.string().trim().min(2).max(80),
-      city: z.string().trim().min(2).max(120),
-      street: z.string().trim().min(2).max(500),
-      addressComplement: z.string().optional().default("")
+      password: z.string().min(12).max(100)
     }).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ message: "Preencha todos os campos obrigatórios do funcionário." });
-    const data = parsed.data;
-    const cpf = digitsOnly(data.cpf);
-    if (!isValidCpf(cpf)) return res.status(400).json({ message: "CPF inválido. Confira os números informados." });
+    if (!parsed.success) return res.status(400).json({ message: "Informe nome, e-mail, telefone e senha inicial (mínimo 12 caracteres)." });
     let phone: string;
-    try { phone = normalizePhone(data.phone); }
+    try { phone = normalizePhone(parsed.data.phone); }
     catch (e: any) { return res.status(400).json({ message: e.message }); }
-    const credentials = makeCredentials(data.firstName, data.lastName);
-    if (!credentials.email.split("@")[0].replace("adm.cbj", "")) {
-      return res.status(400).json({ message: "Informe nome e sobrenome válidos para gerar o acesso." });
-    }
-    const fullName = `${data.firstName} ${data.lastName}`.trim();
-    const passwordHash = await bcrypt.hash(credentials.password, 12);
+
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
     const id = randomUUID();
     const result = await query(`
-      INSERT INTO admins (id,email,"passwordHash",name,phone,cpf,state,city,street,"addressComplement",role,active,"createdBy","mustChangePassword")
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'STAFF',TRUE,$11,TRUE)
-      RETURNING id,name,email,phone,cpf,state,city,street,"addressComplement",role,active,"mustChangePassword","createdAt"
-    `, [id, credentials.email, passwordHash, fullName, phone, cpf, data.state, data.city, data.street,
-        data.addressComplement, req.admin!.id]);
-    await audit(req, "ADMIN_CREATED", id, { name: fullName, email: credentials.email, cpf });
-    res.status(201).json({ ...result.rows[0], initialPassword: credentials.password });
+      INSERT INTO admins (id,email,"passwordHash",name,phone,role,active,"createdBy","mustChangePassword")
+      VALUES ($1,$2,$3,$4,$5,'STAFF',TRUE,$6,TRUE)
+      RETURNING id,name,email,phone,role,active,"mustChangePassword","createdAt"
+    `, [id, parsed.data.email.toLowerCase(), passwordHash, parsed.data.name, phone, req.admin!.id]);
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,'ADMIN_CREATED',$3)`,
+      [randomUUID(), req.admin!.id, id]);
+    res.status(201).json(result.rows[0]);
   } catch (e: any) {
-    if (e.code === "23505") return res.status(409).json({ message: "Já existe um funcionário com esse e-mail, CPF ou telefone." });
+    if (e.code === "23505") return res.status(409).json({ message: "Já existe uma conta com esse e-mail ou telefone." });
     next(e);
   }
 });
@@ -361,63 +378,9 @@ adminRouter.patch("/users/:id/active", requireBoss, async (req: AdminRequest, re
     if (!parsed.data.active) {
       await query(`UPDATE admin_sessions SET "revokedAt"=NOW() WHERE "adminId"=$1 AND "revokedAt" IS NULL`, [req.params.id]);
     }
-    await audit(req, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", String(req.params.id));
+    await query(`INSERT INTO admin_audit_logs (id,"adminId",action,"entityId") VALUES ($1,$2,$3,$4)`,
+      [randomUUID(), req.admin!.id, parsed.data.active ? "ADMIN_ACTIVATED" : "ADMIN_DEACTIVATED", req.params.id]);
     res.json(result.rows[0]);
-  } catch (e) { next(e); }
-});
-
-// Presença, navegação e trilha de auditoria: somente o BOSS pode consultar.
-adminRouter.post("/heartbeat", async (req: AdminRequest, res, next) => {
-  try {
-    await query(`UPDATE admin_sessions SET "lastSeenAt"=NOW() WHERE id=$1 AND "revokedAt" IS NULL`, [req.admin!.sessionId]);
-    res.json({ ok: true });
-  } catch (e) { next(e); }
-});
-
-adminRouter.post("/activity/navigation", async (req: AdminRequest, res, next) => {
-  try {
-    const parsed = z.object({ page: z.string().trim().min(1).max(120) }).safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ message: "Identificação da tela inválida." });
-    await audit(req, "NAVIGATION", null, { page: parsed.data.page });
-    res.status(201).json({ ok: true });
-  } catch (e) { next(e); }
-});
-
-adminRouter.get("/monitoring/summary", requireBoss, async (_req, res, next) => {
-  try {
-    const online = await query(`
-      SELECT DISTINCT ON (a.id) a.id,a.name,a.email,a.role,s."lastSeenAt",s."createdAt" AS "sessionStartedAt"
-      FROM admin_sessions s JOIN admins a ON a.id=s."adminId"
-      WHERE a.role='STAFF' AND a.active=TRUE AND s."revokedAt" IS NULL
-        AND s."expiresAt">NOW() AND s."lastSeenAt">NOW()-INTERVAL '2 minutes'
-      ORDER BY a.id,s."lastSeenAt" DESC
-    `);
-    const today = await query(`
-      SELECT COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE l.action='LOGIN')::int AS logins,
-        COUNT(*) FILTER (WHERE l.action='NAVIGATION')::int AS navigations,
-        COUNT(*) FILTER (WHERE l.action LIKE 'STATUS_%')::int AS recordChanges
-      FROM admin_audit_logs l JOIN admins a ON a.id=l."adminId"
-      WHERE a.role='STAFF' AND l."createdAt">=DATE_TRUNC('day',NOW())
-    `);
-    res.json({ online: online.rows, today: today.rows[0] });
-  } catch (e) { next(e); }
-});
-
-adminRouter.get("/monitoring/:id", requireBoss, async (req, res, next) => {
-  try {
-    const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
-    const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || "50"), 10) || 50));
-    const offset = (page - 1) * limit;
-    const exists = await query(`SELECT id,name,email,role FROM admins WHERE id=$1 AND role='STAFF'`, [req.params.id]);
-    if (!exists.rowCount) return res.status(404).json({ message: "Funcionário não encontrado." });
-    const result = await query(`
-      SELECT l.id,l.action,l."entityId",l.details,l.ip,l."userAgent",l.route,l."createdAt"
-      FROM admin_audit_logs l WHERE l."adminId"=$1
-      ORDER BY l."createdAt" DESC LIMIT $2 OFFSET $3
-    `, [req.params.id, limit, offset]);
-    const count = await query(`SELECT COUNT(*)::int AS total FROM admin_audit_logs WHERE "adminId"=$1`, [req.params.id]);
-    res.json({ user: exists.rows[0], items: result.rows, total: count.rows[0].total, page, limit });
   } catch (e) { next(e); }
 });
 

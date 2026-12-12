@@ -51,16 +51,6 @@ export async function initDb() {
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "createdBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "mustChangePassword" BOOLEAN NOT NULL DEFAULT FALSE;
       ALTER TABLE admins ADD COLUMN IF NOT EXISTS "tokenVersion" INTEGER NOT NULL DEFAULT 0;
-      ALTER TABLE admins ADD COLUMN IF NOT EXISTS cpf VARCHAR(14);
-      ALTER TABLE admins ADD COLUMN IF NOT EXISTS state VARCHAR(80);
-      ALTER TABLE admins ADD COLUMN IF NOT EXISTS city VARCHAR(120);
-      ALTER TABLE admins ADD COLUMN IF NOT EXISTS street TEXT;
-      ALTER TABLE admins ADD COLUMN IF NOT EXISTS "addressComplement" TEXT;
-
-      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
-      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS ip VARCHAR(80);
-      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS "userAgent" TEXT;
-      ALTER TABLE admin_audit_logs ADD COLUMN IF NOT EXISTS route TEXT;
 
       CREATE TABLE IF NOT EXISTS customer_requests (
         id TEXT PRIMARY KEY,
@@ -72,27 +62,10 @@ export async function initDb() {
           CHECK (status IN ('RECEIVED','DOCUMENTS_PENDING','IN_REVIEW','CONTACTED','COMPLETED','REJECTED')),
         "receivedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         "contactDueAt" TIMESTAMPTZ NOT NULL,
-        "acquisitionType" VARCHAR(20),
-        "houseStandard" VARCHAR(20),
         notes TEXT,
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
-
-      -- Campos opcionais na criação da tabela para preservar solicitações antigas.
-      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "acquisitionType" VARCHAR(20);
-      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "houseStandard" VARCHAR(20);
-      DO $$
-      BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_acquisition_type_check') THEN
-          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_acquisition_type_check
-            CHECK ("acquisitionType" IS NULL OR "acquisitionType" IN ('FINANCING','CONSORTIUM'));
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_house_standard_check') THEN
-          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_house_standard_check
-            CHECK ("houseStandard" IS NULL OR "houseStandard" IN ('BASIC','STANDARD','HIGH_STANDARD'));
-        END IF;
-      END $$;
 
       CREATE TABLE IF NOT EXISTS document_types (
         id TEXT PRIMARY KEY,
@@ -117,6 +90,17 @@ export async function initDb() {
           CHECK (status IN ('UPLOADED','NEEDS_REPLACEMENT','APPROVED')),
         "uploadedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      CREATE TABLE IF NOT EXISTS admin_settings (
+        key VARCHAR(100) PRIMARY KEY,
+        value JSONB NOT NULL DEFAULT '{}'::jsonb,
+        "updatedBy" TEXT REFERENCES admins(id) ON DELETE SET NULL,
+        "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      -- Metadados de conferência documental, sem alterar os arquivos já enviados.
+      ALTER TABLE customer_documents ADD COLUMN IF NOT EXISTS "verifiedAt" TIMESTAMPTZ;
+      ALTER TABLE customer_documents ADD COLUMN IF NOT EXISTS "verifiedBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
 
       CREATE TABLE IF NOT EXISTS admin_audit_logs (
         id TEXT PRIMARY KEY,
@@ -168,9 +152,6 @@ export async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_customer_documents_request ON customer_documents("requestId");
       CREATE INDEX IF NOT EXISTS idx_admin_audit_admin_created ON admin_audit_logs("adminId", "createdAt" DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone_unique ON admins(phone) WHERE phone IS NOT NULL;
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_cpf_unique ON admins(cpf) WHERE cpf IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs("createdAt" DESC);
-      CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_logs(action, "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin_active ON admin_sessions("adminId", "expiresAt") WHERE "revokedAt" IS NULL;
       CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");

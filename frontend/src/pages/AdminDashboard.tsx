@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Search, LogOut, FileText, Clock3, Users, CheckCircle2, ExternalLink,
   Plus, X, UserPlus, ShieldCheck, UserCog, KeyRound, ChevronLeft, ChevronRight,
-  Menu, BarChart3, LayoutDashboard, RefreshCw
+  Menu, BarChart3, LayoutDashboard, RefreshCw, MessageCircle, BadgeCheck, Settings, CheckCheck
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -18,12 +18,12 @@ type RequestItem = {
   receivedAt: string; contactDueAt: string;
   acquisitionType: "FINANCING" | "CONSORTIUM" | null;
   houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD" | null;
-  documents: Array<{ id: string; originalName: string; status: string; documentType: { name: string } }>;
+  documents: Array<{ id: string; originalName: string; status: string; isVerified?: boolean; documentType: { name: string } }>;
 };
 type RequestPage = { items: RequestItem[]; total: number; page: number; limit: number; pages: number };
 type Detail = Omit<RequestItem, "documents"> & {
   notes?: string;
-  documents: Array<{ id: string; name: string; originalName: string; status: string; uploadedAt: string; viewUrl: string }>;
+  documents: Array<{ id: string; name: string; originalName: string; status: string; mimeType: string; isVerified: boolean; verifiedAt?: string | null; uploadedAt: string; viewUrl: string }>;
 };
 type AdminUser = {
   id: string; name: string; email: string; phone: string; cpf?: string; state?: string; city?: string;
@@ -36,6 +36,7 @@ type ActivityPage = {user:{id:string;name:string;email:string};items:Activity[];
 type Me = { id: string; name: string; email: string; phone: string; role: Role; mustChangePassword: boolean };
 type FunnelDay = { day: string; entries: number; documentsStarted: number; completed: number };
 type Funnel = { entries: number; documentsStarted: number; completed: number; daily: FunnelDay[] };
+type WhatsAppSettings = { phone: string; message: string };
 const token = () => sessionStorage.getItem("adminToken") || "";
 
 export default function AdminDashboard() {
@@ -57,7 +58,10 @@ export default function AdminDashboard() {
   const [createdCredentials, setCreatedCredentials] = useState<{email:string;password:string}|null>(null);
   const [monitoring, setMonitoring] = useState<MonitoringSummary|null>(null);
   const [activityUser, setActivityUser] = useState<ActivityPage|null>(null);
-  const [activeTab, setActiveTab] = useState<"requests" | "analytics" | "monitoring">("requests");
+  const [activeTab, setActiveTab] = useState<"requests" | "analytics" | "monitoring" | "whatsapp">("requests");
+  const [whatsAppSettings, setWhatsAppSettings] = useState<WhatsAppSettings>({ phone: "", message: "Olá, {{nome}}! Aqui é da Casa da Laje. Sua documentação foi conferida e gostaríamos de conversar sobre o resultado da análise da sua solicitação." });
+  const [whatsAppSaving, setWhatsAppSaving] = useState(false);
+  const [documentIndex, setDocumentIndex] = useState(0);
   const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -97,6 +101,8 @@ export default function AdminDashboard() {
       setError("");
       const profile = await api<Me>("/admin/me", {}, token());
       setMe(profile);
+      const contactSettings = await api<WhatsAppSettings>("/admin/settings/whatsapp", {}, token());
+      setWhatsAppSettings(contactSettings);
       const [dashboard] = await Promise.all([
         api<Dashboard>("/admin/dashboard", {}, token()),
         loadRequests()
@@ -137,7 +143,7 @@ export default function AdminDashboard() {
 
   useEffect(() => {
     if (!me) return;
-    const pageName = activeTab === "requests" ? "Documentos dos clientes" : activeTab === "analytics" ? "Acompanhamento de clientes" : "Monitoramento de funcionários";
+    const pageName = activeTab === "requests" ? "Documentos dos clientes" : activeTab === "analytics" ? "Acompanhamento de clientes" : activeTab === "monitoring" ? "Monitoramento de funcionários" : "Configuração de WhatsApp";
     void api("/admin/activity/navigation", { method: "POST", body: JSON.stringify({ page: pageName }) }, token()).catch(() => undefined);
   }, [me?.id, activeTab]);
 
@@ -156,8 +162,49 @@ export default function AdminDashboard() {
   }, [page]);
 
   async function openRequest(id: string) {
-    try { setSelected(await api<Detail>(`/admin/requests/${id}`, {}, token())); }
-    catch (e: any) { setError(e.message); }
+    try {
+      const detail = await api<Detail>(`/admin/requests/${id}`, {}, token());
+      setSelected(detail);
+      setDocumentIndex(0);
+    } catch (e: any) { setError(e.message); }
+  }
+
+  async function verifyDocument(documentId: string, verified: boolean) {
+    if (!selected) return;
+    try {
+      await api(`/admin/requests/${selected.id}/documents/${documentId}/verification`, {
+        method: "PATCH", body: JSON.stringify({ verified })
+      }, token());
+      await openRequest(selected.id);
+      await loadRequests();
+      setNotice(verified ? "Documento marcado como verificado." : "Conferência do documento desfeita.");
+    } catch (e: any) { setError(e.message); }
+  }
+
+  async function saveWhatsAppSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isBoss) return;
+    setWhatsAppSaving(true);
+    try {
+      const saved = await api<WhatsAppSettings>("/admin/settings/whatsapp", {
+        method: "PUT", body: JSON.stringify(whatsAppSettings)
+      }, token());
+      setWhatsAppSettings(saved);
+      setNotice("Configurações de contato salvas.");
+    } catch (e: any) { setError(e.message); }
+    finally { setWhatsAppSaving(false); }
+  }
+
+  function openWhatsAppForSelected() {
+    if (!selected || !selected.documents.length || !selected.documents.every(d => d.isVerified)) return;
+    const phone = selected.phone.replace(/\D/g, "");
+    const message = whatsAppSettings.message
+      .replace(/{{\s*nome\s*}}/gi, selected.fullName)
+      .replace(/{{\s*telefone\s*}}/gi, selected.phone)
+      .replace(/{{\s*prazo\s*}}/gi, "48 horas")
+      .replace(/{{\s*modalidade\s*}}/gi, selected.acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio");
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, "_blank", "noopener,noreferrer");
+    void api("/admin/activity/navigation", { method: "POST", body: JSON.stringify({ page: "Contato WhatsApp iniciado", requestId: selected.id }) }, token()).catch(() => undefined);
   }
 
   async function changeStatus(status: RequestStatus) {
@@ -231,7 +278,7 @@ export default function AdminDashboard() {
         </button>
         <div>
           <span className="eyebrow">PAINEL DE CONTROLE · {me?.role === "BOSS" ? "USUÁRIO-CHEFE" : "OPERADOR"}</span>
-          <h1>{activeTab === "analytics" ? "Acompanhamento" : activeTab === "monitoring" ? "Monitoramento" : "Solicitações"}</h1>
+          <h1>{activeTab === "analytics" ? "Acompanhamento" : activeTab === "monitoring" ? "Monitoramento" : activeTab === "whatsapp" ? "Contato WhatsApp" : "Solicitações"}</h1>
           <p>Olá, {me?.name || sessionStorage.getItem("adminName") || "administrador"}.</p>
         </div>
       </div>
@@ -257,6 +304,7 @@ export default function AdminDashboard() {
           <BarChart3 size={18}/> Acompanhamento de clientes
         </button>}
         {isBoss && <button className={`admin-nav-item ${activeTab === "monitoring" ? "active" : ""}`} onClick={() => { setActiveTab("monitoring"); setMenuOpen(false); void loadMonitoring().catch((e:any)=>setError(e.message)); }}><ShieldCheck size={18}/> Monitoramento de funcionários</button>}
+        {isBoss && <button className={`admin-nav-item ${activeTab === "whatsapp" ? "active" : ""}`} onClick={() => { setActiveTab("whatsapp"); setMenuOpen(false); }}><Settings size={18}/> Configurar contato WhatsApp</button>}
         <div className="admin-nav-foot">Acesso: {isBoss ? "Usuário-chefe" : "Operador"}</div>
       </aside>
     </div>}
@@ -403,6 +451,23 @@ export default function AdminDashboard() {
       <p className="funnel-privacy"><ShieldCheck size={15}/> O monitoramento registra eventos de uso do CBJLAJE, não acompanha outros sites, arquivos ou atividades fora do sistema.</p>
     </section>}
 
+    {activeTab === "whatsapp" && isBoss && <section className="requests-panel whatsapp-settings-panel">
+      <div className="panel-heading"><div><h2><MessageCircle size={19}/> Configuração de contato</h2><p>Personalize o número institucional de referência e a mensagem que será preparada após a conferência dos documentos.</p></div></div>
+      <form className="user-form-grid" onSubmit={saveWhatsAppSettings}>
+        <label className="field-label full-span">Número WhatsApp da empresa (com DDD)
+          <input value={whatsAppSettings.phone} onChange={e => setWhatsAppSettings(v => ({ ...v, phone: e.target.value }))} placeholder="+55 (83) 99999-9999" inputMode="tel"/>
+          <small className="field-hint">Número institucional para referência. O WhatsApp que abrirá para envio será a conta conectada no dispositivo/navegador do administrador.</small>
+        </label>
+        <label className="field-label full-span">Mensagem preparada para o cliente
+          <textarea rows={7} maxLength={1000} value={whatsAppSettings.message} onChange={e => setWhatsAppSettings(v => ({ ...v, message: e.target.value }))}/>
+          <small className="field-hint">Variáveis disponíveis: <b>{"{{nome}}"}</b>, <b>{"{{telefone}}"}</b>, <b>{"{{prazo}}"}</b> e <b>{"{{modalidade}}"}</b>. A mensagem não será enviada automaticamente.</small>
+        </label>
+        <div className="whatsapp-preview full-span"><b>Prévia da mensagem</b><p>{whatsAppSettings.message.replace(/{{\s*nome\s*}}/gi, "Nome do cliente").replace(/{{\s*telefone\s*}}/gi, "+55 83 99999-9999").replace(/{{\s*prazo\s*}}/gi, "48 horas").replace(/{{\s*modalidade\s*}}/gi, "Casa financiada")}</p></div>
+        <button className="primary-button full" disabled={whatsAppSaving}>{whatsAppSaving ? "Salvando..." : "Salvar configurações"}</button>
+      </form>
+      <p className="secure-note">O WhatsApp só será disponibilizado na solicitação depois que todos os documentos forem marcados como verificados. O administrador ainda precisará confirmar o envio no WhatsApp.</p>
+    </section>}
+
     {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}>
       <section className="detail-modal" onClick={e => e.stopPropagation()}>
         <div className="modal-head"><div><span className="eyebrow">DETALHES DA SOLICITAÇÃO</span><h2>{selected.fullName}</h2></div><button className="icon-button" onClick={() => setSelected(null)}><X/></button></div>
@@ -412,8 +477,25 @@ export default function AdminDashboard() {
           <div><small>Modalidade escolhida</small><b>{selected.acquisitionType === "FINANCING" ? "Casa financiada" : selected.acquisitionType === "CONSORTIUM" ? "Casa por consórcio" : "Não informada"}</b></div>
           <div><small>Padrão da casa</small><b>{selected.houseStandard === "BASIC" ? "Básica" : selected.houseStandard === "STANDARD" ? "Padrão" : selected.houseStandard === "HIGH_STANDARD" ? "Alto padrão" : "Não informado"}</b></div>
         </div>
-        <h3>Documentos enviados</h3>
-        {selected.documents.map(d => <a className="file-link" key={d.id} href={d.viewUrl} target="_blank" rel="noreferrer"><FileText size={18}/><span><b>{d.name}</b><small>{d.originalName}</small></span><ExternalLink size={16}/></a>)}
+        <div className="documents-carousel-heading"><div><h3>Documentos enviados</h3><small>{selected.documents.length} arquivo(s) · {selected.documents.filter(d => d.isVerified).length} verificado(s)</small></div>
+          <div className="documents-carousel-controls"><button type="button" className="icon-button" aria-label="Documento anterior" disabled={documentIndex <= 0} onClick={() => setDocumentIndex(i => Math.max(0, i - 1))}><ChevronLeft/></button><span>{selected.documents.length ? documentIndex + 1 : 0} / {selected.documents.length}</span><button type="button" className="icon-button" aria-label="Próximo documento" disabled={documentIndex >= selected.documents.length - 1} onClick={() => setDocumentIndex(i => Math.min(selected.documents.length - 1, i + 1))}><ChevronRight/></button></div>
+        </div>
+        {selected.documents.length > 0 && (() => {
+          const doc = selected.documents[documentIndex];
+          const isPdf = doc.mimeType === "application/pdf" || doc.originalName.toLowerCase().endsWith(".pdf");
+          return <article className="document-review-card">
+            <div className="document-review-meta"><div><b>{doc.name}</b><small>{doc.originalName}</small></div><span className={`document-verified-pill ${doc.isVerified ? "verified" : "pending"}`}>{doc.isVerified ? "Verificado" : "Pendente de conferência"}</span></div>
+            <div className="document-preview-frame">{isPdf
+              ? <iframe title={`Visualização de ${doc.name}`} src={`${doc.viewUrl}#toolbar=0&navpanes=0`} />
+              : <img src={doc.viewUrl} alt={`Documento ${doc.name}`} />}</div>
+            <button type="button" className={doc.isVerified ? "outline-button" : "primary-button"} onClick={() => void verifyDocument(doc.id, !doc.isVerified)}>
+              {doc.isVerified ? <><CheckCheck size={16}/> Desfazer conferência</> : <><BadgeCheck size={16}/> Marcar como verificado</>}
+            </button>
+          </article>;
+        })()}
+        {selected.documents.length > 0 && selected.documents.every(d => d.isVerified)
+          ? <div className="whatsapp-ready"><div><BadgeCheck size={18}/><span><b>Documentação conferida</b><small>Todos os documentos foram marcados como verificados.</small></span></div><button type="button" className="whatsapp-contact-button" onClick={openWhatsAppForSelected}><MessageCircle size={17}/> Abrir WhatsApp do cliente</button></div>
+          : <div className="verification-hint"><ShieldCheck size={17}/> Confira todos os documentos. O botão de contato pelo WhatsApp será liberado somente depois que todos estiverem verificados.</div>}
         <label className="field-label">Atualizar situação
           <select value={selected.status} onChange={e => changeStatus(e.target.value as RequestStatus)}>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         </label>

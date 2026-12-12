@@ -97,7 +97,17 @@ app.get("/health", (_req, res) => {
 
 app.use("/api/public", publicRouter);
 
-// O limitador é aplicado somente ao endpoint de login.
+/**
+ * Compatibilidade com versões do frontend que ainda chamam /admin/login
+ * sem o prefixo /api. O redirecionamento 307 preserva o método POST e o body,
+ * encaminhando a autenticação para a rota oficial abaixo.
+ * As demais rotas administrativas continuam disponíveis somente em /api/admin.
+ */
+app.post("/admin/login", (_req, res) => {
+  res.redirect(307, "/api/admin/login");
+});
+
+// O limitador é aplicado somente ao endpoint oficial de login.
 app.use("/api/admin/login", loginLimiter);
 app.use("/api/admin", adminRouter);
 
