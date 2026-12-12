@@ -5,28 +5,28 @@ import {
   HeadObjectCommand
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { env, storageConfigured } from "./env.js";
+import { storageConfig, storageConfigured } from "./env.js";
 
 const client = storageConfigured ? new S3Client({
-  region: env.S3_REGION,
-  endpoint: env.S3_ENDPOINT,
-  forcePathStyle: env.S3_FORCE_PATH_STYLE === "true",
+  region: storageConfig.region,
+  endpoint: storageConfig.endpoint,
+  forcePathStyle: storageConfig.forcePathStyle,
   credentials: {
-    accessKeyId: env.S3_ACCESS_KEY_ID!,
-    secretAccessKey: env.S3_SECRET_ACCESS_KEY!
+    accessKeyId: storageConfig.accessKeyId!,
+    secretAccessKey: storageConfig.secretAccessKey!
   }
 }) : null;
 
 function getClient() {
-  if (!client || !env.S3_BUCKET) {
-    throw new Error("Armazenamento privado não configurado. Configure as variáveis S3 no backend.");
+  if (!client || !storageConfig.bucket) {
+    throw new Error("Armazenamento privado não configurado. Configure R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID e R2_SECRET_ACCESS_KEY no backend.");
   }
   return client;
 }
 
 export async function createPrivateUploadUrl(key: string, mimeType: string) {
   const command = new PutObjectCommand({
-    Bucket: env.S3_BUCKET!,
+    Bucket: storageConfig.bucket!,
     Key: key,
     ContentType: mimeType
   });
@@ -36,7 +36,7 @@ export async function createPrivateUploadUrl(key: string, mimeType: string) {
 export async function privateFileExists(key: string) {
   try {
     const result = await getClient().send(new HeadObjectCommand({
-      Bucket: env.S3_BUCKET!,
+      Bucket: storageConfig.bucket!,
       Key: key
     }));
     return { exists: true, size: result.ContentLength ?? 0, mimeType: result.ContentType ?? "" };
@@ -50,7 +50,7 @@ export async function privateFileExists(key: string) {
 
 export async function getPrivateFileUrl(key: string) {
   return getSignedUrl(getClient(), new GetObjectCommand({
-    Bucket: env.S3_BUCKET!,
+    Bucket: storageConfig.bucket!,
     Key: key
   }), { expiresIn: 180 });
 }

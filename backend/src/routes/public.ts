@@ -28,7 +28,7 @@ const prepareSchema = z.object({
     originalName: z.string().trim().min(1).max(180),
     mimeType: z.enum(["image/jpeg", "image/png", "image/webp", "application/pdf"]),
     sizeBytes: z.number().int().positive()
-  })).min(1).max(8)
+  })).min(1).max(16)
 });
 
 publicRouter.get("/document-types", async (_req, res, next) => {
@@ -74,8 +74,13 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       return res.status(413).json({ message: `Cada documento pode ter no máximo ${env.MAX_FILE_SIZE_MB} MB.` });
     }
     const typeIds = parsed.data.documents.map(d => d.documentTypeId);
-    if (new Set(typeIds).size !== typeIds.length) {
-      return res.status(400).json({ message: "Envie apenas um arquivo por tipo de documento." });
+    const filesPerType = new Map<string, number>();
+    for (const typeId of typeIds) {
+      const count = (filesPerType.get(typeId) || 0) + 1;
+      filesPerType.set(typeId, count);
+      if (count > 2) {
+        return res.status(400).json({ message: "Cada tipo de documento aceita no máximo dois arquivos (frente e verso)." });
+      }
     }
 
     const activeTypes = await query(`SELECT id,required FROM document_types WHERE active=TRUE`);

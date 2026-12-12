@@ -13,6 +13,13 @@ const schema = z.object({
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
   MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(25).default(12),
   UPLOAD_SESSION_MINUTES: z.coerce.number().int().min(5).max(60).default(30),
+  // Cloudflare R2 (compatível com a API S3).
+  R2_ACCOUNT_ID: z.string().optional(),
+  R2_ENDPOINT: z.string().url().optional(),
+  R2_BUCKET: z.string().optional(),
+  R2_ACCESS_KEY_ID: z.string().optional(),
+  R2_SECRET_ACCESS_KEY: z.string().optional(),
+  // Compatibilidade com instalações anteriores que usavam nomes S3_*.
   S3_ENDPOINT: z.string().url().optional(),
   S3_REGION: z.string().default("auto"),
   S3_BUCKET: z.string().optional(),
@@ -25,8 +32,23 @@ const schema = z.object({
 });
 
 export const env = schema.parse(process.env);
+
+const r2Endpoint = env.R2_ENDPOINT || (env.R2_ACCOUNT_ID
+  ? `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`
+  : undefined);
+
+export const storageConfig = {
+  endpoint: r2Endpoint || env.S3_ENDPOINT,
+  bucket: env.R2_BUCKET || env.S3_BUCKET,
+  accessKeyId: env.R2_ACCESS_KEY_ID || env.S3_ACCESS_KEY_ID,
+  secretAccessKey: env.R2_SECRET_ACCESS_KEY || env.S3_SECRET_ACCESS_KEY,
+  region: "auto",
+  forcePathStyle: true
+};
+
 export const storageConfigured = Boolean(
-  env.S3_ENDPOINT && env.S3_BUCKET && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY
+  storageConfig.endpoint && storageConfig.bucket &&
+  storageConfig.accessKeyId && storageConfig.secretAccessKey
 );
 export const smsConfigured = Boolean(
   env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM_NUMBER

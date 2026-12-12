@@ -854,10 +854,10 @@
   fill:none;
   stroke:#f4ad22;
   stroke-width:17;
-  stroke-linecap:square;
+  stroke-linecap:butt;
   stroke-linejoin:miter;
-  stroke-dasharray:430;
-  stroke-dashoffset:430;
+  stroke-dasharray:470;
+  stroke-dashoffset:470;
   animation:brand-yellow-draw 1.05s cubic-bezier(.55,0,.25,1) 1.55s forwards;
 }
 .brand-intro-wordmark{
@@ -939,3 +939,97 @@
     animation: brand-intro-exit .2s linear forwards !important;
   }
 }
+
+
+/* Captura frente/verso no celular e PDF único no desktop. */
+.document-item-expanded{grid-template-columns:38px minmax(0,1fr);align-items:start}
+.document-item-expanded .doc-info{min-width:0}
+.document-sides,.document-pdf{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:8px}
+.document-side{min-width:0;padding:10px;border:1px solid #edf0f4;border-radius:12px;background:#fafbfd}
+.document-side .scan-button,.document-pdf .scan-button{width:100%;min-height:42px;justify-content:center;white-space:normal;text-align:center}
+.document-side .doc-preview{display:block;width:100%;height:110px;max-height:110px;object-fit:contain;margin-top:9px}
+.document-pdf{grid-template-columns:1fr}
+.pdf-selected{display:block;overflow-wrap:anywhere;color:#718096;font-size:10px;margin-top:7px}
+.document-item-expanded .remove-file{grid-column:1/-1}
+@media(max-width:480px){.document-sides{grid-template-columns:1fr 1fr}.document-side{padding:8px}.document-side .scan-button{font-size:9px;padding:9px 5px}}
+
+/* =========================================================
+   AJUSTE FINO — SÍMBOLO CASA DA LAJE
+   Redesenho alinhado à referência enviada pelo usuário.
+   Este bloco fica ao final para prevalecer sobre regras antigas.
+   ========================================================= */
+.brand-intro {
+  background: #f4f4f2;
+}
+
+.brand-intro-content {
+  width: min(78vw, 560px);
+  max-width: 560px;
+}
+
+.brand-intro-symbol {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+/* Contorno azul desenhado primeiro; preenchimento entra em seguida. */
+.brand-intro .intro-house-outline {
+  fill: transparent;
+  stroke: #073d70;
+  stroke-width: 2.8;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  stroke-dasharray: 1050;
+  stroke-dashoffset: 1050;
+  animation: brand-house-draw 1.55s cubic-bezier(.65, 0, .25, 1) .12s forwards;
+}
+
+.brand-intro .intro-house-fill {
+  fill: #073d70;
+  opacity: 0;
+  animation: brand-house-fill .45s ease 1.42s forwards;
+}
+
+/* Linha amarela mais próxima do original: horizontal e depois diagonal.
+   A ponta final coincide com o limite inferior direito do símbolo azul. */
+.brand-intro .intro-yellow-roof {
+  fill: none;
+  stroke: #f4ad22;
+  stroke-width: 17;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+  stroke-dasharray: 470;
+  stroke-dashoffset: 470;
+  animation: brand-yellow-draw 1.05s cubic-bezier(.55, 0, .25, 1) 1.55s forwards;
+}
+
+@media (max-width: 480px) {
+  .brand-intro-content {
+    width: min(84vw, 440px);
+    max-width: 440px;
+  }
+
+  .brand-intro .intro-yellow-roof {
+    stroke-width: 15;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .brand-intro-content {
+    width: min(58vw, 360px);
+    max-width: 360px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-intro .intro-house-outline,
+  .brand-intro .intro-house-fill,
+  .brand-intro .intro-yellow-roof {
+    animation: none !important;
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+

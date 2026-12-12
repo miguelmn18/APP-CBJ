@@ -5,7 +5,8 @@ import { Camera as NativeCamera, CameraResultType, CameraSource } from "@capacit
 import { api } from "../api";
 import type { DocumentType } from "../types";
 
-type Picked = { type: DocumentType; file: File; preview: string };
+type PickedFile = { file: File; preview: string; side: "front" | "back" | "whole" };
+type Picked = { type: DocumentType; front?: PickedFile; back?: PickedFile; whole?: PickedFile };
 
 const ANALYTICS_SESSION_KEY = "cbj_public_funnel_session";
 
@@ -44,6 +45,15 @@ export default function Simulation() {
   const [acquisitionType, setAcquisitionType] = useState<"FINANCING" | "CONSORTIUM" | "">("");
   const [houseStandard, setHouseStandard] = useState<"BASIC" | "STANDARD" | "HIGH_STANDARD" | "">("");
   const [picked, setPicked] = useState<Record<string, Picked>>({});
+  const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches || Boolean((window as any).Capacitor?.isNativePlatform?.()));
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsMobile(media.matches || Boolean((window as any).Capacitor?.isNativePlatform?.()));
+    update();
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, []);
   const [accepted, setAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -69,17 +79,25 @@ export default function Simulation() {
     return new File([bytes], filename, { type: mime });
   }
 
-  async function scan(type: DocumentType) {
+  async function scan(type: DocumentType, side: "front" | "back" | "whole") {
     setError("");
     try {
       let file: File;
-      if ((window as any).Capacitor?.isNativePlatform?.()) {
-        const photo = await NativeCamera.getPhoto({ quality: 88, allowEditing: true, resultType: CameraResultType.DataUrl, source: CameraSource.Prompt });
+      const native = Boolean((window as any).Capacitor?.isNativePlatform?.());
+      if (isMobile && native) {
+        const photo = await NativeCamera.getPhoto({
+          quality: 90,
+          allowEditing: true,
+          resultType: CameraResultType.DataUrl,
+          source: CameraSource.Camera
+        });
         if (!photo.dataUrl) return;
-        file = fileFromDataUrl(photo.dataUrl, `${type.name.replace(/\W+/g, "-")}.jpg`);
+        file = fileFromDataUrl(photo.dataUrl, `${type.name}-${side}.jpg`);
       } else {
         const input = document.createElement("input");
-        input.type = "file"; input.accept = "image/*,application/pdf"; input.capture = "environment";
+        input.type = "file";
+        input.accept = isMobile ? "image/jpeg,image/png,image/webp" : "application/pdf,.pdf";
+        if (isMobile) input.capture = "environment";
         const selected = await new Promise<File | null>(resolve => {
           input.onchange = () => resolve(input.files?.[0] || null);
           input.click();
@@ -87,10 +105,59 @@ export default function Simulation() {
         if (!selected) return;
         file = selected;
       }
-      if (file.size > 12 * 1024 * 1024) throw new Error("O arquivo deve ter no máximo 12 MB.");
+
+      const allowed = isMobile
+        ? ["image/jpeg", "image/png", "image/webp"]
+        : ["application/pdf"];
+      if (!allowed.includes(file.type)) {
+        throw new Error(isMobile
+          ? "No celular, envie uma imagem JPG, PNG ou WEBP. Fotografe a frente e o verso separadamente."
+          : "No computador, envie um único arquivo PDF contendo a frente e o verso do documento.");
+      }
+      if (file.size > 12 * 1024 * 1024) throw new Error("Cada arquivo deve ter no máximo 12 MB.");
       const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
-      setPicked(prev => ({ ...prev, [type.id]: { type, file, preview } }));
-    } catch (e: any) { if (e?.message) setError(e.message); }
+      setPicked(prev => ({
+        ...prev,
+        [type.id]: {
+          ...(prev[type.id] || { type }),
+          type,
+          [side]: { file, preview, side }
+        }
+      }));
+    } catch (e: any) {
+      if (e?.message) setError(e.message);
+    }
+  }
+
+  function removeDocument(typeId: string) {
+    setPicked(prev => {
+      const copy = { ...prev };
+      const item = copy[typeId];
+      if (item) [item.front, item.back, item.whole].forEach(part => {
+        if (part?.preview) URL.revokeObjectURL(part.preview);
+      });
+      delete copy[typeId];
+      return copy;
+    });
+  }
+
+  function getSelectedFiles() {
+    return Object.values(picked).flatMap(item => {
+      const parts = isMobile
+        ? [item.front, item.back].filter((part): part is PickedFile => Boolean(part))
+        : [item.whole].filter((part): part is PickedFile => Boolean(part));
+      return parts.map(part => ({ type: item.type, ...part }));
+    });
+  }
+
+  function getIncompleteDocuments() {
+    return types.filter(type => {
+      const item = picked[type.id];
+      if (!item) return type.required;
+      return isMobile
+        ? Boolean(item.front) !== Boolean(item.back)
+        : !item.whole;
+    });
   }
 
   async function submit() {
@@ -98,12 +165,11 @@ export default function Simulation() {
     if (!acquisitionType || !houseStandard) return setError("Selecione a modalidade e o padrão da casa.");
     if (!name.trim() || phone.replace(/\D/g, "").length < 10) return setError("Informe seu nome completo e um telefone válido.");
     if (!accepted) return setError("É necessário ler e aceitar o aviso de privacidade.");
-    const required = types.filter(t => t.required);
-    const missing = required.filter(t => !picked[t.id]);
-    if (missing.length) return setError(`Faltam documentos: ${missing.map(m => m.name).join(", ")}.`);
+    const incomplete = getIncompleteDocuments();
+    if (incomplete.length) return setError(`Complete os documentos: ${incomplete.map(m => m.name).join(", ")}. ${isMobile ? "Envie frente e verso de cada documento iniciado." : "Envie um PDF com frente e verso de cada documento obrigatório."}`);
     setLoading(true);
     try {
-      const selectedFiles = Object.values(picked);
+      const selectedFiles = getSelectedFiles();
       const prepared = await api<{
         uploadSessionId: string;
         expiresInMinutes: number;
@@ -126,7 +192,7 @@ export default function Simulation() {
           analyticsSessionId,
           documents: selectedFiles.map(item => ({
             documentTypeId: item.type.id,
-            originalName: item.file.name,
+            originalName: `${item.type.name} - ${item.side === "front" ? "FRENTE" : item.side === "back" ? "VERSO" : "FRENTE E VERSO"} - ${item.file.name}`,
             mimeType: item.file.type,
             sizeBytes: item.file.size
           }))
@@ -134,16 +200,15 @@ export default function Simulation() {
       });
 
       // O arquivo é enviado diretamente ao R2; o backend não mantém 50 uploads em memória.
-      const uploadsByType = new Map(prepared.uploads.map(upload => [upload.documentTypeId, upload]));
-      const uploadResults = await Promise.allSettled(selectedFiles.map(async item => {
-        const upload = uploadsByType.get(item.type.id);
+      const uploadResults = await Promise.allSettled(selectedFiles.map(async (item, index) => {
+        const upload = prepared.uploads[index];
         if (!upload) throw new Error(`Não foi possível preparar o envio de ${item.type.name}.`);
         const response = await fetch(upload.uploadUrl, {
           method: "PUT",
           headers: { "Content-Type": upload.mimeType },
           body: item.file
         });
-        if (!response.ok) throw new Error(`Falha ao enviar ${item.type.name}. Confira sua conexão e tente novamente.`);
+        if (!response.ok) throw new Error(`Falha ao enviar ${item.type.name} (${item.side}). Confira sua conexão e tente novamente.`);
       }));
       const failedUpload = uploadResults.find(result => result.status === "rejected");
       if (failedUpload?.status === "rejected") throw failedUpload.reason;
@@ -228,20 +293,36 @@ export default function Simulation() {
       <button className="primary-button full" onClick={() => { if (name.trim().length < 3 || phone.replace(/\D/g, "").length < 10 || !accepted) setError("Preencha seu nome, telefone e aceite o aviso de privacidade."); else setStep(3); }}>Continuar <ChevronRight size={18}/></button>
     </section>}
     {step === 3 && <section className="flow-content">
-      <span className="eyebrow">DOCUMENTAÇÃO</span><h1>Agora, seus<br/>documentos.</h1><p className="muted">Fotografe ou selecione cada documento. Confira a imagem antes de enviar.</p>
-      <div className="document-list">{types.map(type => <article className="document-item" key={type.id}>
-        <div className="doc-icon"><FileText/></div><div className="doc-info"><b>{type.name}</b><small>{type.description || (type.required ? "Documento solicitado" : "Opcional")}</small><span className={picked[type.id] ? "doc-state uploaded" : "doc-state"}>{picked[type.id] ? "Arquivo anexado" : type.required ? "Obrigatório" : "Opcional"}</span></div>
-        <button className={picked[type.id] ? "scan-button scanned" : "scan-button"} onClick={() => scan(type)}>{picked[type.id] ? <Check size={17}/> : <Camera size={17}/>}<span>{picked[type.id] ? "Trocar" : "Digitalizar"}</span></button>
-        {picked[type.id]?.preview && <img className="doc-preview" src={picked[type.id].preview} alt={`Prévia ${type.name}`}/>}
-        {picked[type.id] && <button className="remove-file" onClick={() => setPicked(prev => { const copy = { ...prev }; delete copy[type.id]; return copy; })}>Remover arquivo</button>}
-      </article>)}</div>
-      <div className="upload-note"><Upload size={17}/> JPG, PNG, WEBP ou PDF. Até 12 MB por arquivo.</div>
-      <button className="primary-button full" onClick={() => { const missing = types.filter(t => t.required && !picked[t.id]); if (missing.length) setError(`Anexe: ${missing.map(m => m.name).join(", ")}.`); else setStep(4); }}>Revisar envio <ChevronRight size={18}/></button>
+      <span className="eyebrow">DOCUMENTAÇÃO</span><h1>Agora, seus<br/>documentos.</h1>
+      <p className="muted">{isMobile ? "No celular, fotografe a frente e o verso separadamente." : "No computador, envie um único PDF contendo a frente e o verso de cada documento."}</p>
+      <div className="document-list">{types.map(type => {
+        const item = picked[type.id];
+        const complete = isMobile ? Boolean(item?.front && item?.back) : Boolean(item?.whole);
+        return <article className="document-item document-item-expanded" key={type.id}>
+          <div className="doc-icon"><FileText/></div>
+          <div className="doc-info"><b>{type.name}</b><small>{type.description || (type.required ? "Documento solicitado" : "Opcional")}</small><span className={complete ? "doc-state uploaded" : "doc-state"}>{complete ? "Documento completo" : type.required ? "Obrigatório" : "Opcional"}</span></div>
+          {isMobile ? <div className="document-sides">
+            {(["front", "back"] as const).map(side => {
+              const part = item?.[side];
+              return <div className="document-side" key={side}>
+                <button className={part ? "scan-button scanned" : "scan-button"} onClick={() => scan(type, side)}>{part ? <Check size={16}/> : <Camera size={16}/>}<span>{part ? "Trocar" : side === "front" ? "Fotografar frente" : "Fotografar verso"}</span></button>
+                {part?.preview && <img className="doc-preview" src={part.preview} alt={`${type.name} - ${side === "front" ? "frente" : "verso"}`}/>}
+              </div>;
+            })}
+          </div> : <div className="document-pdf">
+            <button className={item?.whole ? "scan-button scanned" : "scan-button"} onClick={() => scan(type, "whole")}>{item?.whole ? <Check size={16}/> : <Upload size={16}/>}<span>{item?.whole ? "Trocar PDF" : "Enviar PDF frente e verso"}</span></button>
+            {item?.whole && <small className="pdf-selected">{item.whole.file.name}</small>}
+          </div>}
+          {item && <button className="remove-file" onClick={() => removeDocument(type.id)}>Remover documento</button>}
+        </article>;
+      })}</div>
+      <div className="upload-note"><ShieldCheck size={17}/> Arquivos de até 12 MB cada. O envio é feito diretamente ao armazenamento privado Cloudflare R2.</div>
+      <button className="primary-button full" onClick={() => { const missing = getIncompleteDocuments(); if (missing.length) setError(`Complete: ${missing.map(m => m.name).join(", ")}.`); else setStep(4); }}>Revisar envio <ChevronRight size={18}/></button>
     </section>}
     {step === 4 && <section className="flow-content">
       <span className="eyebrow">REVISÃO FINAL</span><h1>Está tudo<br/>pronto?</h1><p className="muted">Confira seus dados e documentos antes de enviar.</p>
       <div className="review-card"><div><UserRound/><span><small>Nome</small><b>{name}</b></span></div><div><span className="review-spacer"/><span><small>Telefone</small><b>{phone}</b></span></div><div><span className="review-spacer"/><span><small>Modalidade</small><b>{acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio"}</b></span></div><div><span className="review-spacer"/><span><small>Padrão da casa</small><b>{houseStandard === "BASIC" ? "Básica" : houseStandard === "STANDARD" ? "Padrão" : "Alto padrão"}</b></span></div></div>
-      <div className="review-card">{Object.values(picked).map(item => <div key={item.type.id}><FileText/><span><small>Documento</small><b>{item.type.name}</b></span><Check className="review-check"/></div>)}</div>
+      <div className="review-card">{Object.values(picked).map(item => <div key={item.type.id}><FileText/><span><small>Documento</small><b>{item.type.name} — {isMobile ? `${item.front ? "Frente" : ""}${item.front && item.back ? " e " : ""}${item.back ? "Verso" : ""}` : "PDF frente e verso"}</b></span><Check className="review-check"/></div>)}</div>
       <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e a equipe terá até 48 horas para entrar em contato.</div>
       <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos ao ambiente seguro..." : "Enviar documentação"} <ArrowIcon/></button>
     </section>}
