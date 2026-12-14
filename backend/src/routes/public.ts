@@ -184,50 +184,74 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
 });
 
 // Confirma que todos os objetos chegaram ao R2 antes de gravar a solicitação definitiva.
+// A verificação do R2 ocorre antes da transação para não manter uma conexão/lock
+// do PostgreSQL ocupados enquanto aguardamos a rede. A sessão é bloqueada novamente
+// dentro da transação antes de gravar os dados, evitando finalizações duplicadas.
 publicRouter.post("/requests/complete", async (req, res, next) => {
+  const startedAt = Date.now();
   const input = z.object({ uploadSessionId: z.string().uuid() }).safeParse(req.body);
+
   if (!input.success) {
     return res.status(400).json({ message: "Sessão de envio inválida." });
   }
 
-  const client = await pool.connect();
+  type UploadPayload = {
+    requestId: string;
+    fullName: string;
+    phone: string;
+    acquisitionType: "FINANCING" | "CONSORTIUM";
+    houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD";
+    privacyAccepted: boolean;
+    privacyVersion: string;
+    analyticsSessionId?: string | null;
+    documents: Array<{
+      id: string;
+      typeId: string;
+      key: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+    }>;
+  };
+
+  let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+  let transactionStarted = false;
 
   try {
-    const sessionResult = await client.query(`
-      SELECT payload FROM customer_upload_sessions
-      WHERE id=$1 AND "expiresAt">NOW() FOR UPDATE
-    `, [input.data.uploadSessionId]);
+    // Primeira leitura sem lock: evita segurar uma transação enquanto consulta o R2.
+    const sessionLookupStartedAt = Date.now();
+    const initialSessionResult = await query(
+      `SELECT payload
+         FROM customer_upload_sessions
+        WHERE id=$1 AND "expiresAt" > NOW()`,
+      [input.data.uploadSessionId]
+    );
 
-    const session = sessionResult.rows[0];
-    if (!session) {
+    const sessionLookupMs = Date.now() - sessionLookupStartedAt;
+    const initialSession = initialSessionResult.rows[0];
+    if (!initialSession) {
       return res.status(400).json({
         message: "A sessão de envio expirou. Reinicie o envio dos documentos."
       });
     }
 
-    const payload = session.payload as {
-      requestId: string;
-      fullName: string;
-      phone: string;
-      acquisitionType: "FINANCING" | "CONSORTIUM";
-      houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD";
-      privacyAccepted: boolean;
-      privacyVersion: string;
-      analyticsSessionId?: string | null;
-      documents: Array<{
-        id: string;
-        typeId: string;
-        key: string;
-        originalName: string;
-        mimeType: string;
-        sizeBytes: number;
-      }>;
-    };
+    const initialPayload = initialSession.payload as UploadPayload;
 
-    const objects = await Promise.all(payload.documents.map(async document => ({
-      document,
-      stored: await privateFileExists(document.key)
-    })));
+    if (!Array.isArray(initialPayload.documents) || initialPayload.documents.length === 0) {
+      return res.status(400).json({
+        message: "Não foram encontrados documentos nesta sessão. Reinicie o envio."
+      });
+    }
+
+    // O R2 é consultado em paralelo. Não baixamos os arquivos: HEAD verifica metadados.
+    const r2StartedAt = Date.now();
+    const objects = await Promise.all(
+      initialPayload.documents.map(async document => ({
+        document,
+        stored: await privateFileExists(document.key)
+      }))
+    );
+    const r2DurationMs = Date.now() - r2StartedAt;
 
     const missing = objects.find(({ document, stored }) =>
       !stored.exists ||
@@ -241,9 +265,36 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
       });
     }
 
+    // Só adquirimos conexão e iniciamos transação depois de confirmar os arquivos.
+    const databaseStartedAt = Date.now();
+    client = await pool.connect();
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    // O lock impede duas requisições concorrentes de concluir a mesma sessão.
+    // Revalidamos a existência/validade porque outra requisição pode ter concluído
+    // a sessão enquanto esta verificava os objetos no R2.
+    const lockedSessionResult = await client.query(
+      `SELECT payload
+         FROM customer_upload_sessions
+        WHERE id=$1 AND "expiresAt" > NOW()
+        FOR UPDATE`,
+      [input.data.uploadSessionId]
+    );
+
+    const lockedSession = lockedSessionResult.rows[0];
+    if (!lockedSession) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return res.status(409).json({
+        message: "Esta sessão já foi finalizada ou expirou. Se necessário, reinicie o envio dos documentos."
+      });
+    }
+
+    // O payload da sessão é criado pelo servidor e não é editável pelo cliente.
+    const payload = lockedSession.payload as UploadPayload;
     const due = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
-    await client.query("BEGIN");
     await client.query(
       `INSERT INTO customer_requests
        (id,"fullName",phone,"acquisitionType","houseStandard","privacyAccepted","privacyVersion","contactDueAt")
@@ -259,38 +310,71 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
       ]
     );
 
-    for (const document of payload.documents) {
+    // Insere todos os documentos em uma única consulta, em vez de uma ida ao banco
+    // para cada arquivo. O limite atual é de 16 documentos (112 parâmetros), abaixo
+    // do limite de parâmetros do PostgreSQL.
+    const documentValues: Array<string | number> = [];
+    const documentRows = payload.documents.map((document, index) => {
+      const offset = index * 7;
+      documentValues.push(
+        document.id,
+        payload.requestId,
+        document.typeId,
+        document.key,
+        document.originalName,
+        document.mimeType,
+        document.sizeBytes
+      );
+
+      return `(
+        $${offset + 1},
+        $${offset + 2},
+        $${offset + 3},
+        $${offset + 4},
+        $${offset + 5},
+        $${offset + 6},
+        $${offset + 7}
+      )`;
+    });
+
+    await client.query(
+      `INSERT INTO customer_documents
+       (id,"requestId","documentTypeId","fileKey","originalName","mimeType","sizeBytes")
+       VALUES ${documentRows.join(",")}`,
+      documentValues
+    );
+
+    if (payload.analyticsSessionId) {
       await client.query(
-        `INSERT INTO customer_documents
-         (id,"requestId","documentTypeId","fileKey","originalName","mimeType","sizeBytes")
-         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [
-          document.id,
-          payload.requestId,
-          document.typeId,
-          document.key,
-          document.originalName,
-          document.mimeType,
-          document.sizeBytes
-        ]
+        `INSERT INTO public_funnel_events (id,"sessionId",event)
+         VALUES ($1,$2,'COMPLETED')
+         ON CONFLICT ("sessionId",event) DO NOTHING`,
+        [randomUUID(), payload.analyticsSessionId]
       );
     }
 
-    if (payload.analyticsSessionId) {
-      await client.query(`
-        INSERT INTO public_funnel_events (id,"sessionId",event)
-        VALUES ($1,$2,'COMPLETED')
-        ON CONFLICT ("sessionId",event) DO NOTHING
-      `, [randomUUID(), payload.analyticsSessionId]);
-    }
-
-    await client.query(
+    const deletedSession = await client.query(
       `DELETE FROM customer_upload_sessions WHERE id=$1`,
       [input.data.uploadSessionId]
     );
-    await client.query("COMMIT");
 
-    res.status(201).json({
+    if (deletedSession.rowCount !== 1) {
+      throw new Error("Não foi possível confirmar a finalização da sessão de envio.");
+    }
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
+    const databaseDurationMs = Date.now() - databaseStartedAt;
+    console.info("[requests/complete] concluída", {
+      documentCount: payload.documents.length,
+      sessionLookupMs,
+      r2VerificationMs: r2DurationMs,
+      databaseTransactionMs: databaseDurationMs,
+      totalMs: Date.now() - startedAt
+    });
+
+    return res.status(201).json({
       message: "Documentação recebida. A empresa entrará em contato em até 48 horas.",
       request: {
         id: payload.requestId,
@@ -300,11 +384,16 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
       }
     });
   } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {}
+    if (client && transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("[requests/complete] falha ao desfazer transação:", rollbackError);
+      }
+    }
+
     next(error);
   } finally {
-    client.release();
+    client?.release();
   }
 });
