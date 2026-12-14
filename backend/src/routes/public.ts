@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { query, pool } from "../db.js";
 import { createPrivateUploadUrl, privateFileExists } from "../lib/storage.js";
 import { env } from "../lib/env.js";
@@ -214,7 +215,7 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
     }>;
   };
 
-  let client: Awaited<ReturnType<typeof pool.connect>> | undefined;
+  let client: PoolClient | undefined;
   let transactionStarted = false;
 
   try {
