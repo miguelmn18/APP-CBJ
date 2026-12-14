@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Search, LogOut, FileText, Clock3, Users, CheckCircle2, ExternalLink,
   Plus, X, UserPlus, ShieldCheck, UserCog, KeyRound, ChevronLeft, ChevronRight,
-  Menu, BarChart3, LayoutDashboard, RefreshCw, MessageCircle, BadgeCheck, Settings, CheckCheck, Trash2
+  Menu, BarChart3, LayoutDashboard, RefreshCw, MessageCircle, BadgeCheck, Settings, CheckCheck, Trash2, SlidersHorizontal
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -68,6 +68,7 @@ export default function AdminDashboard() {
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [waTargetId, setWaTargetId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false); // só afeta o layout mobile
   const listSeq = useRef(0);
   const [selected, setSelected] = useState<Detail | null>(null);
   const [types, setTypes] = useState<any[]>([]);
@@ -98,6 +99,7 @@ export default function AdminDashboard() {
   const isWhatsappTab = tab === "approved" || tab === "rejected";
   const countFor = (key: StatusGroupKey) => (statusGroups.find(g => g.key === key)?.statuses ?? []).reduce((sum, st) => sum + (counts[st] || 0), 0);
   const hasFilters = Boolean(query || acqFilter || stdFilter || fromDate || toDate);
+  const activeFilterCount = [acqFilter, stdFilter, fromDate, toDate].filter(Boolean).length;
   const waTarget = items.find(i => i.id === waTargetId) || null;
 
   async function loadMonitoring() {
@@ -403,14 +405,14 @@ export default function AdminDashboard() {
       <Stat icon={<CheckCircle2/>} label="Concluídas" value={stats.completed}/>
     </section>}
 
-    {me?.role === "STAFF" && <div className="scope-notice"><ShieldCheck size={16}/> Seu acesso mostra somente solicitações recebidas nas últimas 168 horas. Apenas o usuário-chefe pode apagar registros.</div>}
-    {me?.role === "BOSS" && <div className="scope-notice"><ShieldCheck size={16}/> Acesso de usuário-chefe: histórico completo, exclusão de registros e gestão das contas administrativas.</div>}
+    {me?.role === "STAFF" && <div className="scope-notice scope-secondary"><ShieldCheck size={16}/> Seu acesso mostra somente solicitações recebidas nas últimas 168 horas. Apenas o usuário-chefe pode apagar registros.</div>}
+    {me?.role === "BOSS" && <div className="scope-notice scope-secondary"><ShieldCheck size={16}/> Acesso de usuário-chefe: histórico completo, exclusão de registros e gestão das contas administrativas.</div>}
     {error && <div className="error-banner">{error}</div>}
     {notice && <div className="success-detail"><CheckCircle2 size={16}/>{notice}<button onClick={() => setNotice("")}>Fechar</button></div>}
 
     <section className="requests-panel">
       <div className="panel-heading">
-        <div><h2>Solicitações</h2><p>{isBoss ? "Histórico completo de clientes." : "Somente os últimos sete dias."} Cada registro fica no campo da sua situação até alguém alterar.</p></div>
+        <div><h2>Solicitações</h2><p className="panel-sub">{isBoss ? "Histórico completo de clientes." : "Somente os últimos sete dias."} Cada registro fica no campo da sua situação até alguém alterar.</p></div>
         {isBoss && <div className="admin-actions">
           <button className="outline-button" onClick={() => { setShowUsers(v => !v); setShowTypes(false); }}><UserCog size={16}/> Usuários</button>
           <button className="outline-button" onClick={() => { setShowTypes(v => !v); setShowUsers(false); }}><Plus size={16}/> Documentos</button>
@@ -423,8 +425,13 @@ export default function AdminDashboard() {
         </button>)}
       </div>
 
-      <div className="search-box"><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar por nome ou telefone"/></div>
-      <div className="filter-bar">
+      <div className="search-row">
+        <div className="search-box"><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Buscar por nome ou telefone"/></div>
+        <button type="button" className={`filter-toggle ${filtersOpen ? "open" : ""}`} aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}>
+          <SlidersHorizontal size={16}/> Filtros{activeFilterCount > 0 && <span>{activeFilterCount}</span>}
+        </button>
+      </div>
+      <div className={`filter-bar ${filtersOpen ? "is-open" : ""}`}>
         <select value={acqFilter} onChange={e => setAcqFilter(e.target.value)} aria-label="Filtrar por modalidade">
           <option value="">Todas as modalidades</option><option value="CONSORTIUM">Consórcio</option><option value="FINANCING">Financiamento</option>
         </select>
@@ -439,8 +446,8 @@ export default function AdminDashboard() {
       {isWhatsappTab && <div className="whatsapp-bar">
         <div className="whatsapp-bar-info">
           <b><MessageCircle size={16}/> WhatsApp · {tab === "approved" ? "análise concluída" : "reprovadas"}</b>
-          <small>Número de envio: <strong>{whatsAppSettings.phone || "não configurado pelo usuário-chefe"}</strong>. O WhatsApp abre na conta conectada neste aparelho — entre com o número da empresa.</small>
-          <small className="whatsapp-one">⚠ Envio de um cliente por vez: selecione um cliente, envie e confirme no WhatsApp antes de escolher o próximo.</small>
+          <small>Número de envio: <strong>{whatsAppSettings.phone || "não configurado pelo usuário-chefe"}</strong><span className="wa-detail">. O WhatsApp abre na conta conectada neste aparelho — entre com o número da empresa.</span></small>
+          <small className="whatsapp-one">⚠ Um cliente por vez<span className="wa-detail">: selecione um cliente, envie e confirme no WhatsApp antes de escolher o próximo.</span></small>
         </div>
         <button type="button" className="whatsapp-contact-button" disabled={!waTarget} onClick={() => waTarget && openWhatsApp(waTarget)}>
           <MessageCircle size={17}/> {waTarget ? `Enviar para ${waTarget.fullName.split(" ")[0]}` : "Selecione um cliente"}

@@ -1,17 +1,9 @@
-import type { CapacitorConfig } from "@capacitor/cli";
+import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: "br.com.suaempresa.consorcio",
-  appName: "Consórcio",
-  webDir: "dist",
-  bundledWebRuntime: false,
-  plugins: {
-    Camera: {
-      permissions: {
-        camera: "Precisamos da câmera para digitalizar seus documentos."
-      }
-    }
-  }
+  appId: 'br.com.casadalaje',
+  appName: 'CASA DA LAJE - CONSÓRCIOS',
+  webDir: 'dist'
 };
 
 export default config;

@@ -4,7 +4,7 @@ type BrandProps = {
 };
 
 export default function Brand({
-  logoSrc = "/logo-cbjlaje.png",
+  logoSrc = "/cbj-imagem.png",
   logoAlt = "Logo CBJLAJE",
 }: BrandProps) {
   return (

@@ -17,15 +17,17 @@ const schema = z.object({
   MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(25).default(12),
   UPLOAD_SESSION_MINUTES: z.coerce.number().int().min(5).max(60).default(30),
 
-  // Cloudflare R2 (compatível com a API S3). Valores são aparados
-  // para remover espaços/quebras de linha copiados no Railway.
+  // Segredo opcional para autorizar o teste de carga em uma rota específica.
+  LOAD_TEST_TOKEN: optionalTrimmed,
+
+  // Cloudflare R2 (compatível com a API S3).
   R2_ACCOUNT_ID: optionalTrimmed,
   R2_ENDPOINT: optionalUrl,
   R2_BUCKET: optionalTrimmed,
   R2_ACCESS_KEY_ID: optionalTrimmed,
   R2_SECRET_ACCESS_KEY: optionalTrimmed,
 
-  // Compatibilidade com instalações anteriores que usavam S3_*.
+  // Compatibilidade com instalações anteriores que usavam S3.
   S3_ENDPOINT: optionalUrl,
   S3_REGION: z.string().trim().default("auto"),
   S3_BUCKET: optionalTrimmed,
@@ -42,6 +44,7 @@ export const env = schema.parse(process.env);
 
 const accountId = env.R2_ACCOUNT_ID?.trim();
 const configuredEndpoint = env.R2_ENDPOINT?.trim();
+
 const r2Endpoint = configuredEndpoint || (accountId
   ? `https://${accountId}.r2.cloudflarestorage.com`
   : undefined);
@@ -63,5 +66,7 @@ export const storageConfigured = Boolean(
 );
 
 export const smsConfigured = Boolean(
-  env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM_NUMBER
+  env.TWILIO_ACCOUNT_SID &&
+  env.TWILIO_AUTH_TOKEN &&
+  env.TWILIO_FROM_NUMBER
 );
