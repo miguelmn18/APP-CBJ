@@ -9,7 +9,7 @@ const schema = z.object({
   PORT: z.coerce.number().default(3333),
   DATABASE_URL: z.string().trim().min(1),
   DATABASE_SSL: z.string().trim().default("false"),
-  DB_POOL_MAX: z.coerce.number().int().min(2).max(30).default(10),
+  DB_POOL_MAX: z.coerce.number().int().min(2).max(30).default(12),
   JWT_SECRET: z.string().trim().min(32, "JWT_SECRET precisa ter pelo menos 32 caracteres"),
   JWT_EXPIRES_IN: z.string().trim().default("8h"),
   JWT_SESSION_HOURS: z.coerce.number().int().min(1).max(72).default(8),
@@ -20,7 +20,10 @@ const schema = z.object({
   // Proteção temporária para uma janela exclusiva de teste de carga.
   LOAD_TEST_MODE: z.enum(["true", "false"]).default("false"),
   LOAD_TEST_TOKEN: optionalTrimmed,
-  LOAD_TEST_RATE_LIMIT: z.coerce.number().int().min(100).max(10000).default(6000),
+  LOAD_TEST_RATE_LIMIT: z.coerce.number().int().min(100).max(20000).default(12000),
+  // Concorrência global por processo para verificações HEAD no R2.
+  R2_MAX_CONCURRENT: z.coerce.number().int().min(4).max(100).default(40),
+  R2_MAX_QUEUE: z.coerce.number().int().min(100).max(5000).default(5000),
 
   // Cloudflare R2 (compatível com a API S3).
   R2_ACCOUNT_ID: optionalTrimmed,

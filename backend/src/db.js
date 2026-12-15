@@ -7,7 +7,7 @@ if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL não configurada. Adicione a variável do PostgreSQL do Railway.");
 }
 
-const configuredPoolMax = Number(process.env.DB_POOL_MAX || 10);
+const configuredPoolMax = Number(process.env.DB_POOL_MAX || 12);
 if (!Number.isInteger(configuredPoolMax) || configuredPoolMax < 2 || configuredPoolMax > 30) {
   throw new Error("DB_POOL_MAX deve ser um número inteiro entre 2 e 30.");
 }
@@ -19,11 +19,23 @@ export const pool = new Pool({
        (process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : undefined),
   max: configuredPoolMax,
   idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 15_000,
+  connectionTimeoutMillis: 10_000,
+  statement_timeout: 20_000,
+  query_timeout: 25_000,
   keepAlive: true
 });
 
 pool.on("error", (err) => console.error("Erro inesperado no pool PostgreSQL:", err));
+
+// Métricas locais do pool: úteis para identificar espera por conexões no Railway.
+export function getDbPoolStats() {
+  return {
+    total: pool.totalCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+    max: configuredPoolMax
+  };
+}
 
 export const query = (text, params = []) => pool.query(text, params);
 

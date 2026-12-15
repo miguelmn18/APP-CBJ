@@ -8,6 +8,30 @@ import { env } from "../lib/env.js";
 
 export const publicRouter = Router();
 
+// Cache curto e compartilhado por requisições dentro desta réplica.
+// Alterações administrativas aparecem em até 15 segundos, sem exigir reinício.
+const DOCUMENT_TYPES_TTL_MS = 15_000;
+let documentTypesCache: { rows: any[]; expiresAt: number } | null = null;
+let documentTypesRefresh: Promise<any[]> | null = null;
+
+async function getActiveDocumentTypes() {
+  if (documentTypesCache && documentTypesCache.expiresAt > Date.now()) {
+    return documentTypesCache.rows;
+  }
+  if (!documentTypesRefresh) {
+    documentTypesRefresh = query(
+      `SELECT id,name,description,required FROM document_types WHERE active=TRUE ORDER BY "sortOrder" ASC`
+    ).then(result => {
+      const rows = result.rows;
+      documentTypesCache = { rows, expiresAt: Date.now() + DOCUMENT_TYPES_TTL_MS };
+      return rows;
+    }).finally(() => {
+      documentTypesRefresh = null;
+    });
+  }
+  return documentTypesRefresh;
+}
+
 function normalizeCustomerPhone(value: string) {
   const digits = value.replace(/\D/g, "");
   if (digits.length === 10 || digits.length === 11) return `+55${digits}`;
@@ -34,10 +58,9 @@ const prepareSchema = z.object({
 
 publicRouter.get("/document-types", async (_req, res, next) => {
   try {
-    const result = await query(
-      `SELECT id,name,description,required FROM document_types WHERE active=TRUE ORDER BY "sortOrder" ASC`
-    );
-    res.json(result.rows);
+    const rows = await getActiveDocumentTypes();
+    res.setHeader("Cache-Control", "private, max-age=10");
+    res.json(rows);
   } catch (error) {
     next(error);
   }
@@ -120,10 +143,8 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       }
     }
 
-    const activeTypes = await query(
-      `SELECT id,required FROM document_types WHERE active=TRUE`
-    );
-    const activeIds = new Set(activeTypes.rows.map(type => String(type.id)));
+    const activeTypes = await getActiveDocumentTypes();
+    const activeIds = new Set(activeTypes.map(type => String(type.id)));
 
     if (parsed.data.documents.some(document => !activeIds.has(document.documentTypeId))) {
       return res.status(400).json({
@@ -132,7 +153,7 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
     }
 
     const providedIds = new Set(typeIds);
-    if (activeTypes.rows.some(type => type.required && !providedIds.has(String(type.id)))) {
+    if (activeTypes.some(type => type.required && !providedIds.has(String(type.id)))) {
       return res.status(400).json({
         message: "Envie todos os documentos obrigatórios."
       });
@@ -266,6 +287,7 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
 
     // O R2 é consultado em paralelo. Não baixamos os arquivos: HEAD verifica metadados.
     const r2StartedAt = Date.now();
+    // privateFileExists usa semáforo global por processo para limitar HEAD simultâneos.
     const objects = await Promise.all(
       initialPayload.documents.map(async document => ({
         document,
