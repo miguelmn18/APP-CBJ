@@ -74,6 +74,9 @@ export async function initDb() {
         "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
+      -- Marcador exclusivo para identificar solicitações geradas por teste de carga.
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "loadTestRunId" UUID;
+
       -- Campos opcionais na criação da tabela para preservar solicitações antigas.
       ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "acquisitionType" VARCHAR(20);
       ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "houseStandard" VARCHAR(20);
@@ -166,6 +169,9 @@ export async function initDb() {
         CONSTRAINT uq_public_funnel_session_event UNIQUE ("sessionId",event)
       );
 
+      -- Marcador dos eventos gerados por uma execução de teste de carga.
+      ALTER TABLE public_funnel_events ADD COLUMN IF NOT EXISTS "loadTestRunId" UUID;
+
       CREATE TABLE IF NOT EXISTS customer_upload_sessions (
         id TEXT PRIMARY KEY,
         payload JSONB NOT NULL,
@@ -174,6 +180,10 @@ export async function initDb() {
       );
 
       CREATE INDEX IF NOT EXISTS idx_customer_requests_phone ON customer_requests(phone);
+      CREATE INDEX IF NOT EXISTS idx_customer_requests_load_test
+        ON customer_requests("loadTestRunId") WHERE "loadTestRunId" IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_public_funnel_load_test
+        ON public_funnel_events("loadTestRunId") WHERE "loadTestRunId" IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_customer_requests_received ON customer_requests("receivedAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_customer_requests_status_received ON customer_requests(status, "receivedAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_customer_documents_request ON customer_documents("requestId");

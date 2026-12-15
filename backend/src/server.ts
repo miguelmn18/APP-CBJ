@@ -43,7 +43,12 @@ const corsOptions: cors.CorsOptions = {
     return callback(new Error("Origem não autorizada pelo CORS."));
   },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "x-load-test-token"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "x-load-test-token",
+    "x-load-test-run-id"
+  ],
   optionsSuccessStatus: 204,
   credentials: false,
 };
@@ -59,16 +64,19 @@ app.use(morgan("combined"));
  * Sem LOAD_TEST_TOKEN configurado, ele permanece desativado.
  * O segredo nunca deve ser colocado no frontend ou no repositório.
  */
-const isAuthorizedDocumentTypesLoadTest = (req: express.Request): boolean => {
+const isAuthorizedLoadTest = (req: express.Request): boolean => {
+  if (env.LOAD_TEST_MODE !== "true") return false;
+
   const configuredToken = env.LOAD_TEST_TOKEN;
   const receivedToken = req.get("x-load-test-token");
+  const runId = req.get("x-load-test-run-id");
 
-  if (!configuredToken || !receivedToken) return false;
+  if (!configuredToken || !receivedToken || !runId) return false;
 
-  // Comparação exata; o token deve ser aleatório e mantido em segredo.
-  return req.method === "GET" &&
-    req.path === "/public/document-types" &&
-    receivedToken === configuredToken;
+  const validRunId =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId);
+
+  return validRunId && receivedToken === configuredToken;
 };
 
 /**
@@ -85,13 +93,26 @@ const apiLimiter = rateLimit({
   skip: (req) =>
     req.path === "/admin/login" ||
     req.path.startsWith("/admin/login/") ||
-    isAuthorizedDocumentTypesLoadTest(req),
+    isAuthorizedLoadTest(req),
   message: {
     message: "Muitas requisições à API. Aguarde alguns minutos e tente novamente.",
   },
 });
 
+// Limitador separado e finito para o teste autorizado. Não desativa a proteção.
+const loadTestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: env.LOAD_TEST_RATE_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => !isAuthorizedLoadTest(req),
+  message: {
+    message: "Limite de requisições da execução de teste atingido.",
+  },
+});
+
 app.use("/api", apiLimiter);
+app.use("/api/public", loadTestLimiter);
 
 /**
  * Proteção específica do login administrativo.
@@ -110,6 +131,22 @@ const loginLimiter = rateLimit({
 
 app.get("/health", (_req, res) => {
   res.status(200).json({ ok: true, service: "consorcio-app-api" });
+});
+
+// Durante a janela exclusiva de teste, bloqueia gravações públicas sem o token.
+// GET continua disponível; POST/PUT/PATCH/DELETE exigem token + UUID da execução.
+app.use("/api/public", (req, res, next) => {
+  if (
+    env.LOAD_TEST_MODE === "true" &&
+    req.method !== "GET" &&
+    req.method !== "OPTIONS" &&
+    !isAuthorizedLoadTest(req)
+  ) {
+    return res.status(503).json({
+      message: "Sistema temporariamente reservado para testes."
+    });
+  }
+  next();
 });
 
 app.use("/api/public", publicRouter);
@@ -161,7 +198,9 @@ async function start() {
     console.log(`Pool PostgreSQL máximo por réplica: ${env.DB_POOL_MAX}`);
     console.log("Rate limit geral: 600 requisições / 15 minutos (exceto login e teste autorizado da rota de documentos).");
     console.log("Rate limit de login: 60 tentativas malsucedidas / 15 minutos por IP.");
+    console.log(`Modo de teste de carga: ${env.LOAD_TEST_MODE}`);
     console.log(`Token de teste de carga: ${env.LOAD_TEST_TOKEN ? "configurado" : "não configurado"}`);
+    console.log(`Limite do teste: ${env.LOAD_TEST_RATE_LIMIT} requisições / 15 minutos por IP.`);
   });
 }
 

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -55,11 +56,22 @@ publicRouter.post("/analytics/event", async (req, res, next) => {
       return res.status(400).json({ message: "Evento de acompanhamento inválido." });
     }
 
+    const loadTestRunId =
+      env.LOAD_TEST_MODE === "true"
+        ? req.get("x-load-test-run-id")!
+        : null;
+
     await query(`
-      INSERT INTO public_funnel_events (id,"sessionId",event)
-      VALUES ($1,$2,$3)
+      INSERT INTO public_funnel_events
+        (id,"sessionId",event,"loadTestRunId")
+      VALUES ($1,$2,$3,$4)
       ON CONFLICT ("sessionId",event) DO NOTHING
-    `, [randomUUID(), parsed.data.sessionId, parsed.data.event]);
+    `, [
+      randomUUID(),
+      parsed.data.sessionId,
+      parsed.data.event,
+      loadTestRunId
+    ]);
 
     res.status(202).json({ recorded: true });
   } catch (error) {
@@ -134,11 +146,18 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       return res.status(400).json({ message: error.message });
     }
 
+    const loadTestRunId =
+      env.LOAD_TEST_MODE === "true"
+        ? req.get("x-load-test-run-id")!
+        : null;
+
     const requestId = randomUUID();
     const docs = parsed.data.documents.map(document => ({
       id: randomUUID(),
       typeId: document.documentTypeId,
-      key: `requests/${requestId}/${randomUUID()}`,
+      key: loadTestRunId
+        ? `load-tests/${loadTestRunId}/requests/${requestId}/${randomUUID()}`
+        : `requests/${requestId}/${randomUUID()}`,
       originalName: document.originalName.replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 180),
       mimeType: document.mimeType,
       sizeBytes: document.sizeBytes
@@ -154,6 +173,7 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       privacyAccepted: true,
       privacyVersion: parsed.data.privacyVersion || "v1",
       analyticsSessionId: parsed.data.analyticsSessionId || null,
+      loadTestRunId,
       documents: docs
     };
 
@@ -205,6 +225,7 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
     privacyAccepted: boolean;
     privacyVersion: string;
     analyticsSessionId?: string | null;
+    loadTestRunId?: string | null;
     documents: Array<{
       id: string;
       typeId: string;
@@ -298,8 +319,8 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
 
     await client.query(
       `INSERT INTO customer_requests
-       (id,"fullName",phone,"acquisitionType","houseStandard","privacyAccepted","privacyVersion","contactDueAt")
-       VALUES ($1,$2,$3,$4,$5,TRUE,$6,$7)`,
+       (id,"fullName",phone,"acquisitionType","houseStandard","privacyAccepted","privacyVersion","contactDueAt","loadTestRunId")
+       VALUES ($1,$2,$3,$4,$5,TRUE,$6,$7,$8)`,
       [
         payload.requestId,
         payload.fullName,
@@ -307,7 +328,8 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
         payload.acquisitionType,
         payload.houseStandard,
         payload.privacyVersion,
-        due
+        due,
+        payload.loadTestRunId || null
       ]
     );
 
@@ -347,10 +369,15 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
 
     if (payload.analyticsSessionId) {
       await client.query(
-        `INSERT INTO public_funnel_events (id,"sessionId",event)
-         VALUES ($1,$2,'COMPLETED')
+        `INSERT INTO public_funnel_events
+          (id,"sessionId",event,"loadTestRunId")
+         VALUES ($1,$2,'COMPLETED',$3)
          ON CONFLICT ("sessionId",event) DO NOTHING`,
-        [randomUUID(), payload.analyticsSessionId]
+        [
+          randomUUID(),
+          payload.analyticsSessionId,
+          payload.loadTestRunId || null
+        ]
       );
     }
 

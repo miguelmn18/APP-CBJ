@@ -17,8 +17,10 @@ const schema = z.object({
   MAX_FILE_SIZE_MB: z.coerce.number().int().min(1).max(25).default(12),
   UPLOAD_SESSION_MINUTES: z.coerce.number().int().min(5).max(60).default(30),
 
-  // Segredo opcional para autorizar o teste de carga em uma rota específica.
+  // Proteção temporária para uma janela exclusiva de teste de carga.
+  LOAD_TEST_MODE: z.enum(["true", "false"]).default("false"),
   LOAD_TEST_TOKEN: optionalTrimmed,
+  LOAD_TEST_RATE_LIMIT: z.coerce.number().int().min(100).max(10000).default(6000),
 
   // Cloudflare R2 (compatível com a API S3).
   R2_ACCOUNT_ID: optionalTrimmed,
@@ -41,6 +43,10 @@ const schema = z.object({
 });
 
 export const env = schema.parse(process.env);
+
+if (env.LOAD_TEST_MODE === "true" && !env.LOAD_TEST_TOKEN) {
+  throw new Error("LOAD_TEST_TOKEN é obrigatório quando LOAD_TEST_MODE=true.");
+}
 
 const accountId = env.R2_ACCOUNT_ID?.trim();
 const configuredEndpoint = env.R2_ENDPOINT?.trim();
