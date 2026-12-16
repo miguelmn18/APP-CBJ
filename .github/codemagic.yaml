@@ -3,7 +3,7 @@
 #  2) ios-publicar       : assina e envia para o TestFlight. Exige conta Apple Developer + integracao no Codemagic.
 
 definitions:
-  app_dir: &app_dir "frontend"          # Se o package.json esta numa subpasta (ex.: frontend), troque por "frontend"
+  app_dir: &app_dir "."          # Se o package.json esta numa subpasta (ex.: frontend), troque por "frontend"
   bundle_id: &bundle_id "com.br.casadalaje.app"   # sem "_"; o mesmo registrado na Apple Developer
 
 workflows:
