@@ -1,0 +1,113 @@
+# Dois fluxos de trabalho:
+#  1) ios-sem-assinatura : funciona SEM conta Apple. Gera um .ipa nao assinado (so valida o build).
+#  2) ios-publicar       : assina e envia para o TestFlight. Exige conta Apple Developer + integracao no Codemagic.
+
+definitions:
+  app_dir: &app_dir "frontend"          # Se o package.json esta numa subpasta (ex.: frontend), troque por "frontend"
+  bundle_id: &bundle_id "com.br.casadalaje.app"   # sem "_"; o mesmo registrado na Apple Developer
+
+workflows:
+
+  ios-sem-assinatura:
+    name: iOS - IPA sem assinatura
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+      xcode: latest
+      vars:
+        APP_DIR: *app_dir
+        BUNDLE_ID: *bundle_id
+        APP_VERSION: "1.1.0"
+    scripts:
+      - name: Instalar dependencias e gerar o build do React
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR"
+          npm ci
+          npm run build
+      - name: Criar projeto iOS, icones e permissoes
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR"
+          if [ ! -d ios ]; then npx cap add ios; fi
+          if [ -d assets ]; then npx --yes @capacitor/assets generate --ios; fi
+          PLIST="ios/App/App/Info.plist"
+          set_key() {
+            /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"
+          }
+          set_key NSCameraUsageDescription "Usamos a camera para voce fotografar os documentos da simulacao."
+          set_key NSPhotoLibraryUsageDescription "Usamos suas fotos para voce anexar os documentos da simulacao."
+          npx cap sync ios
+      - name: Compilar sem assinatura e empacotar o IPA
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR/ios/App"
+          if [ -d App.xcworkspace ]; then TARGET="-workspace App.xcworkspace"; else TARGET="-project App.xcodeproj"; fi
+          xcodebuild $TARGET -scheme App -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -archivePath "$CM_BUILD_DIR/App.xcarchive" archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+          mkdir -p "$CM_BUILD_DIR/output" Payload
+          cp -R "$CM_BUILD_DIR/App.xcarchive/Products/Applications/App.app" Payload/
+          zip -qry "$CM_BUILD_DIR/output/App-unsigned.ipa" Payload
+    artifacts:
+      - output/*.ipa
+
+  ios-publicar:
+    name: iOS - assinar e enviar ao TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: NOME_DA_SUA_INTEGRACAO   # troque pelo nome da chave da App Store Connect cadastrada no Codemagic
+    environment:
+      node: 22
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.br.casadalaje.app  # o mesmo do bundle_id acima
+      vars:
+        APP_DIR: *app_dir
+        BUNDLE_ID: *bundle_id
+        APP_VERSION: "1.1.0"
+    scripts:
+      - name: Instalar dependencias e gerar o build do React
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR"
+          npm ci
+          npm run build
+      - name: Criar projeto iOS, icones e permissoes
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR"
+          if [ ! -d ios ]; then npx cap add ios; fi
+          if [ -d assets ]; then npx --yes @capacitor/assets generate --ios; fi
+          PLIST="ios/App/App/Info.plist"
+          set_key() {
+            /usr/libexec/PlistBuddy -c "Set :$1 $2" "$PLIST" 2>/dev/null \
+              || /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"
+          }
+          set_key NSCameraUsageDescription "Usamos a camera para voce fotografar os documentos da simulacao."
+          set_key NSPhotoLibraryUsageDescription "Usamos suas fotos para voce anexar os documentos da simulacao."
+          npx cap sync ios
+          PBX="ios/App/App.xcodeproj/project.pbxproj"
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*;/PRODUCT_BUNDLE_IDENTIFIER = $BUNDLE_ID;/" "$PBX"
+          sed -i '' "s/MARKETING_VERSION = .*;/MARKETING_VERSION = $APP_VERSION;/" "$PBX"
+          sed -i '' "s/CURRENT_PROJECT_VERSION = .*;/CURRENT_PROJECT_VERSION = $BUILD_NUMBER;/" "$PBX"
+      - name: Aplicar perfis de assinatura
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR/ios/App"
+          keychain initialize
+          xcode-project use-profiles
+      - name: Gerar o IPA assinado
+        script: |
+          cd "$CM_BUILD_DIR/$APP_DIR/ios/App"
+          if [ -d App.xcworkspace ]; then
+            xcode-project build-ipa --workspace App.xcworkspace --scheme App
+          else
+            xcode-project build-ipa --project App.xcodeproj --scheme App
+          fi
+    artifacts:
+      - $APP_DIR/ios/App/build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
