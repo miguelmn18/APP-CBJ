@@ -5,7 +5,8 @@ import morgan from "morgan";
 import rateLimit from "express-rate-limit";
 
 import { env } from "./lib/env.js";
-import { initDb, closeDb, getDbPoolStats } from "./db.js";
+import { initDb, closeDb } from "./db.js";
+import { getDbPoolStats } from './db.js'; 
 import { publicRouter } from "./routes/public.js";
 import { adminRouter } from "./routes/admin.js";
 
