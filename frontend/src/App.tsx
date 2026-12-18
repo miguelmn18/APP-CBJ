@@ -26,10 +26,12 @@ import BrandIntro from "./components/BrandIntro";
 /* -------------------------------------------------------------------------- */
 
 const loadSimulation = () => import("./pages/Simulation");
+const loadPrivacyPolicy = () => import("./pages/PrivacyPolicy");
 const loadAdminLogin = () => import("./pages/AdminLogin");
 const loadAdminDashboard = () => import("./pages/AdminDashboard");
 
 const Simulation = lazy(loadSimulation);
+const PrivacyPolicy = lazy(loadPrivacyPolicy);
 const AdminLogin = lazy(loadAdminLogin);
 const AdminDashboard = lazy(loadAdminDashboard);
 
@@ -40,6 +42,7 @@ const safePreload = (loader: () => Promise<unknown>) => () => {
 
 const PREFETCH_BY_PATH: Record<string, () => void> = {
   "/simular": safePreload(loadSimulation),
+  "/privacidade": safePreload(loadPrivacyPolicy),
   "/admin": safePreload(loadAdminLogin),
   "/admin/painel": safePreload(loadAdminDashboard),
 };
@@ -341,6 +344,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/simular" element={<Simulation />} />
+          <Route path="/privacidade" element={<PrivacyPolicy />} />
           <Route path="/admin" element={<AdminLogin />} />
           <Route path="/admin/painel" element={<AdminDashboard />} />
           <Route path="*" element={<Navigate to="/" replace />} />

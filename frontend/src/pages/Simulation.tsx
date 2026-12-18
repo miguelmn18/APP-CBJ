@@ -4,6 +4,7 @@ import { Camera, Check, ChevronLeft, ChevronRight, FileText, ShieldCheck, Upload
 import { Camera as NativeCamera, CameraResultType, CameraSource } from "@capacitor/camera";
 import { api } from "../api";
 import type { DocumentType } from "../types";
+import PrivacyPolicy from "./PrivacyPolicy";
 
 type PickedFile = { file: File; preview: string; side: "front" | "back" | "whole" };
 type Picked = { type: DocumentType; front?: PickedFile; back?: PickedFile; whole?: PickedFile };
@@ -298,7 +299,7 @@ export default function Simulation() {
         <div className="phone-input-group"><span className="phone-country-code">+55</span><input value={formattedPhone} onChange={e => setPhone(e.target.value.replace(/\D/g, "").slice(0, 11))} placeholder="(00) 00000-0000" inputMode="numeric" autoComplete="tel-national" aria-label="DDD e número de telefone"/></div>
         <small className="field-hint">Informe somente o DDD e o número do celular.</small>
       </label>
-      <label className="consent"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/><span>Li e concordo com o <a href="/privacidade.html" target="_blank">aviso de privacidade</a> e autorizo o uso dos dados para análise e contato sobre esta solicitação.</span></label>
+      <label className="consent"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/><span>Li e concordo com o <a href="#politica-privacidade">aviso de privacidade</a> e autorizo o uso dos dados para análise e contato sobre esta solicitação.</span></label>
       <button className="primary-button full" onClick={() => { if (name.trim().length < 3 || phoneDigits.length < 10 || !accepted) setError("Preencha seu nome, telefone e aceite o aviso de privacidade."); else setStep(3); }}>Continuar <ChevronRight size={18}/></button>
     </section>}
     {step === 3 && <section className="flow-content">
@@ -337,6 +338,7 @@ export default function Simulation() {
     </section>}
     {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}>Fechar</button></div>}
     <footer className="flow-footer">Seus dados são tratados conforme o aviso de privacidade.</footer>
+    <PrivacyPolicy />
   </main>;
 }
 
