@@ -276,13 +276,13 @@ adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
     const base = buildRequestFilters(req, { includeStatus: false });
     if ("error" in base) return res.status(400).json({ message: base.error });
 
-    const countResult = await query(`SELECT COUNT(*)::int AS total FROM customer_requests r ${where}`, values);
-    const byStatus = await query(`SELECT r.status, COUNT(*)::int AS total FROM customer_requests r ${base.where} GROUP BY r.status`, base.values);
-    const counts: Record<string, number> = {};
-    for (const row of byStatus.rows) counts[row.status] = row.total;
-
     const listValues = [...values, limit, offset];
-    const result = await query(`
+    // Contagem, totais por situação e página atual são independentes.
+    // Executá-los em paralelo reduz o tempo total percebido no painel.
+    const [countResult, byStatus, result] = await Promise.all([
+      query(`SELECT COUNT(*)::int AS total FROM customer_requests r ${where}`, values),
+      query(`SELECT r.status, COUNT(*)::int AS total FROM customer_requests r ${base.where} GROUP BY r.status`, base.values),
+      query(`
       SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",r."updatedAt",
         r."acquisitionType",r."houseStandard",r."maritalStatus",r."spouseName",r."spousePhone",
         COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'isVerified',d.status='APPROVED','owner',d."documentOwner",'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
@@ -291,7 +291,10 @@ adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
       LEFT JOIN document_types t ON t.id=d."documentTypeId"
       ${where}
       GROUP BY r.id ORDER BY r."receivedAt" DESC
-      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, listValues);
+      LIMIT $${values.length + 1} OFFSET $${values.length + 2}`, listValues)
+    ]);
+    const counts: Record<string, number> = {};
+    for (const row of byStatus.rows) counts[row.status] = row.total;
     res.json({ items: result.rows, total: countResult.rows[0].total, page, limit,
       pages: Math.ceil(countResult.rows[0].total / limit), counts });
   } catch (e) { next(e); }

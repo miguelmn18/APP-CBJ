@@ -131,7 +131,7 @@ export default function Simulation() {
   }, [analyticsSessionId]);
 
   useEffect(() => {
-    if (step === 3) trackPublicEvent(analyticsSessionId, "DOCUMENTS_STARTED");
+    if (step === 4) trackPublicEvent(analyticsSessionId, "DOCUMENTS_STARTED");
   }, [step, analyticsSessionId]);
 
   // Painel do aviso de privacidade: fecha com Esc e trava a rolagem da página por trás.
@@ -147,7 +147,7 @@ export default function Simulation() {
     };
   }, [privacyOpen]);
 
-  const progress = useMemo(() => [10, 28, 48, 72, 92][step] ?? 10, [step]);
+  const progress = useMemo(() => [10, 24, 40, 56, 78, 94][step] ?? 10, [step]);
 
   function fileFromDataUrl(dataUrl: string, filename: string) {
     const [head, data] = dataUrl.split(",");
@@ -212,15 +212,52 @@ export default function Simulation() {
       if (file.size > 12 * 1024 * 1024) throw new Error("Cada arquivo deve ter no máximo 12 MB.");
       const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
       const key = pickKey(owner, type.id);
-      setPicked(prev => ({
+      setPicked(prev => {
+        const current = prev[key];
+        const previousPreview = current?.[side]?.preview;
+        if (previousPreview) URL.revokeObjectURL(previousPreview);
+        return {
         ...prev,
         [key]: {
-          ...(prev[key] || { owner, type }),
+          ...(current || { owner, type }),
           owner,
           type,
+          whole: undefined,
           [side]: { file, preview, side }
         }
-      }));
+      };
+      });
+    } catch (e: any) {
+      if (e?.message) setError(e.message);
+    }
+  }
+
+  async function choosePdf(owner: Owner, type: DocumentType) {
+    setError("");
+    try {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "application/pdf,.pdf";
+      const file = await new Promise<File | null>(resolve => {
+        input.onchange = () => resolve(input.files?.[0] || null);
+        input.click();
+      });
+      if (!file) return;
+      if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+        throw new Error("Selecione um arquivo PDF válido.");
+      }
+      if (file.size > 12 * 1024 * 1024) throw new Error("O PDF deve ter no máximo 12 MB.");
+      const key = pickKey(owner, type.id);
+      setPicked(prev => {
+        const current = prev[key];
+        [current?.front, current?.back, current?.whole].forEach(part => {
+          if (part?.preview) URL.revokeObjectURL(part.preview);
+        });
+        return {
+          ...prev,
+          [key]: { owner, type, whole: { file, preview: "", side: "whole" } }
+        };
+      });
     } catch (e: any) {
       if (e?.message) setError(e.message);
     }
@@ -243,7 +280,9 @@ export default function Simulation() {
     return owners.flatMap(owner =>
       Object.values(picked).filter(item => item.owner === owner).flatMap(item => {
         const parts = isMobile
-          ? [item.front, item.back].filter((part): part is PickedFile => Boolean(part))
+          ? (item.whole
+              ? [item.whole]
+              : [item.front, item.back].filter((part): part is PickedFile => Boolean(part)))
           : [item.whole].filter((part): part is PickedFile => Boolean(part));
         return parts.map(part => ({ owner, type: item.type, ...part }));
       })
@@ -285,7 +324,7 @@ export default function Simulation() {
       const item = picked[pickKey(owner, type.id)];
       if (!item) return type.required;
       return isMobile
-        ? Boolean(item.front) !== Boolean(item.back)
+        ? (!item.whole && (!item.front || !item.back))
         : !item.whole;
     }).map(type => ({ owner, type })));
   }
@@ -311,7 +350,7 @@ export default function Simulation() {
     const contactProblem = contactError();
     if (contactProblem) return setError(contactProblem);
     const incomplete = getIncompleteDocuments();
-    if (incomplete.length) return setError(`Complete os documentos: ${incomplete.map(incompleteLabel).join(", ")}. ${isMobile ? "Envie frente e verso de cada documento iniciado." : "Envie um PDF com frente e verso de cada documento obrigatório."}`);
+    if (incomplete.length) return setError(`Complete os documentos: ${incomplete.map(incompleteLabel).join(", ")}. ${isMobile ? "Envie frente e verso das fotos ou um PDF completo de cada documento." : "Envie um PDF com frente e verso de cada documento obrigatório."}`);
 
     // Revalida no momento do envio. A validação da etapa anterior não substitui esta proteção.
     const selectedFiles = getSelectedFiles();
@@ -400,7 +439,7 @@ export default function Simulation() {
   </section></main>;
 
   return <main className="flow-shell">
-    <header className="flow-header"><button className="icon-button" onClick={() => step === 0 ? navigate("/") : setStep(step - 1)}><ChevronLeft/></button><div><b>Casa da Laje · Consórcios</b><small>Etapa {step + 1} de 5</small></div><button className="icon-button" onClick={() => navigate("/")}><X/></button></header>
+    <header className="flow-header"><button type="button" className="icon-button" aria-label={step === 0 ? "Voltar ao início" : "Voltar à etapa anterior"} onClick={() => step === 0 ? navigate("/") : setStep(step - 1)}><ChevronLeft/></button><div><b>Casa da Laje · Consórcios</b><small>Etapa {step + 1} de 6</small></div><span className="flow-header-spacer" aria-hidden="true"/></header>
     <div className="progress-track"><i style={{ width: `${progress}%` }}/></div>
     {step === 0 && <section className="flow-content">
       <span className="eyebrow">SUA CASA, SEU PROJETO</span>
@@ -425,7 +464,7 @@ export default function Simulation() {
         <h2>2. Perfil de casa que o cliente procura</h2>
         <div className="choice-grid choice-grid-three">
           <button type="button" className={`choice-card ${houseStandard === "BASIC" ? "selected" : ""}`} aria-pressed={houseStandard === "BASIC"} onClick={() => setHouseStandard("BASIC")}>
-            <span className="choice-symbol">⌂</span><b>Padrão</b><small>Projeto essencial.</small>
+            <span className="choice-symbol">⌂</span><b>Padrão</b><small>Sala, cozinha, 2 quartos, 1 banheiro e lavanderia.</small>
             {houseStandard === "BASIC" && <Check className="choice-check"/>}
           </button>
           <button type="button" className={`choice-card ${houseStandard === "STANDARD" ? "selected" : ""}`} aria-pressed={houseStandard === "STANDARD"} onClick={() => setHouseStandard("STANDARD")}>
@@ -507,7 +546,24 @@ export default function Simulation() {
         }
       }}>Continuar <ChevronRight size={18}/></button>
     </section>}
-    {step === 3 && <section className="flow-content">
+    {step === 3 && <section className="flow-content photo-instructions-step">
+      <span className="eyebrow">ANTES DE ENVIAR</span>
+      <h1>Prepare seus<br/>documentos.</h1>
+      <p className="muted">Uma boa imagem facilita a leitura e ajuda a agilizar a análise da sua solicitação.</p>
+      <aside className="photo-guidance photo-guidance-stage" role="note" aria-label="Orientações para fotografar documentos">
+        <div className="photo-guidance-heading"><span className="photo-guidance-icon">✨</span><div><b>Como tirar uma foto perfeita</b><small>Siga estas quatro dicas antes de fotografar.</small></div></div>
+        <ul>
+          <li><span>☀️</span><span><b>Escolha um ambiente bem iluminado</b><small>Use luz natural ou acenda a luz. Evite sombras e reflexos sobre o documento.</small></span></li>
+          <li><span>🧼</span><span><b>Limpe a lente do celular</b><small>Passe um pano macio na lente para evitar manchas e imagens embaçadas.</small></span></li>
+          <li><span>📄</span><span><b>Coloque o documento em uma superfície imóvel</b><small>Deixe-o reto, apoiado em uma mesa e sem objetos por cima.</small></span></li>
+          <li><span>🔎</span><span><b>Faça uma foto bem nítida</b><small>Enquadre o documento inteiro. Confira se os textos, números e bordas estão legíveis.</small></span></li>
+        </ul>
+        <p>{isMobile ? "Se preferir, você também pode enviar um PDF completo em vez de fotografar." : "No computador, você poderá anexar um PDF completo, com a frente e o verso do documento."}</p>
+      </aside>
+      <div className="photo-instructions-reminder"><ShieldCheck size={18}/><span>Se a foto ficar escura, tremida ou cortada, tire novamente antes de continuar.</span></div>
+      <button type="button" className="primary-button full photo-instructions-continue" onClick={() => setStep(4)}>Entendi, continuar <ChevronRight size={18}/></button>
+    </section>}
+    {step === 4 && <section className="flow-content">
       <span className="eyebrow">DOCUMENTAÇÃO</span><h1>{married ? <>Agora, os documentos<br/>de vocês dois.</> : <>Agora, seus<br/>documentos.</>}</h1>
       <p className="muted">{isMobile ? "No celular, fotografe a frente e o verso separadamente." : "No computador, envie um único PDF contendo a frente e o verso de cada documento."}</p>
       {typesLoading && <div className="document-types-status" role="status" aria-live="polite">Carregando a lista de documentos...</div>}
@@ -519,11 +575,12 @@ export default function Simulation() {
         {married && <h2>{owner === "HOLDER" ? "Seus documentos" : `Documentos de ${spouseFirst || "cônjuge"}`}</h2>}
         <div className="document-list">{types.map(type => {
           const item = picked[pickKey(owner, type.id)];
-          const complete = isMobile ? Boolean(item?.front && item?.back) : Boolean(item?.whole);
+          const complete = isMobile ? Boolean(item?.whole || (item?.front && item?.back)) : Boolean(item?.whole);
           return <article className="document-item document-item-expanded" key={type.id}>
             <div className="doc-icon"><FileText/></div>
             <div className="doc-info"><b>{type.name}</b><small>{type.description || (type.required ? "Documento solicitado" : "Opcional")}</small><span className={complete ? "doc-state uploaded" : "doc-state"}>{complete ? "Documento completo" : type.required ? "Obrigatório" : "Opcional"}</span></div>
             {isMobile ? <div className="document-sides">
+              {item?.whole ? <div className="mobile-pdf-selected"><FileText size={16}/><span>{item.whole.file.name}</span><button type="button" className="scan-button scanned" onClick={() => void choosePdf(owner, type)}>Trocar PDF</button></div> : <>
               {(["front", "back"] as const).map(side => {
                 const part = item?.[side];
                 return <div className="document-side" key={side}>
@@ -531,6 +588,8 @@ export default function Simulation() {
                   {part?.preview && <img className="doc-preview" src={part.preview} alt={`${type.name} - ${side === "front" ? "frente" : "verso"}`}/>}
                 </div>;
               })}
+              <button type="button" className="scan-button mobile-pdf-button" onClick={() => void choosePdf(owner, type)}><FileText size={16}/><span>Ou enviar PDF completo</span></button>
+              </>}
             </div> : <div className="document-pdf">
               <button className={item?.whole ? "scan-button scanned" : "scan-button"} onClick={() => scan(owner, type, "whole")}>{item?.whole ? <Check size={16}/> : <Upload size={16}/>}<span>{item?.whole ? "Trocar PDF" : "Enviar PDF frente e verso"}</span></button>
               {item?.whole && <small className="pdf-selected">{item.whole.file.name}</small>}
@@ -562,11 +621,11 @@ export default function Simulation() {
           }
 
           setError("");
-          setStep(4);
+          setStep(5);
         }}
       >Revisar envio <ChevronRight size={18}/></button>
     </section>}
-    {step === 4 && <section className="flow-content">
+    {step === 5 && <section className="flow-content">
       <span className="eyebrow">REVISÃO FINAL</span><h1>Está tudo<br/>pronto?</h1><p className="muted">Confira seus dados e documentos antes de enviar.</p>
       <div className="review-card">
         <div><UserRound/><span><small>Nome</small><b>{name}</b></span></div>
@@ -577,7 +636,7 @@ export default function Simulation() {
         <div><span className="review-spacer"/><span><small>Modalidade</small><b>{acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio"}</b></span></div>
         <div><span className="review-spacer"/><span><small>Padrão da casa</small><b>{houseStandard === "BASIC" ? "Básica" : houseStandard === "STANDARD" ? "Padrão" : "Alto padrão"}</b></span></div>
       </div>
-      <div className="review-card">{owners.flatMap(owner => Object.values(picked).filter(item => item.owner === owner)).map(item => <div key={pickKey(item.owner, item.type.id)}><FileText/><span><small>{item.owner === "SPOUSE" ? `Documento de ${spouseFirst || "cônjuge"}` : "Documento"}</small><b>{item.type.name} — {isMobile ? `${item.front ? "Frente" : ""}${item.front && item.back ? " e " : ""}${item.back ? "Verso" : ""}` : "PDF frente e verso"}</b></span><Check className="review-check"/></div>)}</div>
+      <div className="review-card">{owners.flatMap(owner => Object.values(picked).filter(item => item.owner === owner)).map(item => <div key={pickKey(item.owner, item.type.id)}><FileText/><span><small>{item.owner === "SPOUSE" ? `Documento de ${spouseFirst || "cônjuge"}` : "Documento"}</small><b>{item.type.name} — {isMobile ? (item.whole ? "PDF completo" : `${item.front ? "Frente" : ""}${item.front && item.back ? " e " : ""}${item.back ? "Verso" : ""}`) : "PDF frente e verso"}</b></span><Check className="review-check"/></div>)}</div>
       <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e {agency.name} terá até 48 horas para entrar em contato.</div>
       <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos ao ambiente seguro..." : "Enviar documentação"} <ArrowIcon/></button>
     </section>}

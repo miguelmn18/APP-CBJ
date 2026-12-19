@@ -152,14 +152,15 @@ export default function AdminDashboard() {
   async function load() {
     try {
       setError("");
-      const profile = await api<Me>("/admin/me", {}, token());
-      setMe(profile);
-      const contactSettings = await api<WhatsAppSettings>("/admin/settings/whatsapp", {}, token());
-      setWhatsAppSettings(contactSettings);
-      const [dashboard] = await Promise.all([
-        api<Dashboard>("/admin/dashboard", {}, token()),
-        loadRequests()
+      // Perfil, configurações e indicadores são independentes e carregam em paralelo.
+      // A lista é carregada pelo efeito dedicado assim que o perfil fica disponível.
+      const [profile, contactSettings, dashboard] = await Promise.all([
+        api<Me>("/admin/me", {}, token()),
+        api<WhatsAppSettings>("/admin/settings/whatsapp", {}, token()),
+        api<Dashboard>("/admin/dashboard", {}, token())
       ]);
+      setMe(profile);
+      setWhatsAppSettings(contactSettings);
       setStats(dashboard);
       if (profile.role === "BOSS") {
         const [u, t, analytics, monitor] = await Promise.all([
@@ -393,7 +394,7 @@ export default function AdminDashboard() {
         <div className="document-review-meta"><div><b>{doc.name}</b><small>{doc.originalName}</small></div><span className={`document-verified-pill ${doc.isVerified ? "verified" : "pending"}`}>{doc.isVerified ? "Verificado" : "Pendente de conferência"}</span></div>
         <div className="document-preview-frame">{isPdf
           ? <iframe title={`Visualização de ${doc.name}`} src={`${doc.viewUrl}#toolbar=0&navpanes=0`} />
-          : <img src={doc.viewUrl} alt={`Documento ${doc.name}`} />}</div>
+          : <img src={doc.viewUrl} alt={`Documento ${doc.name}`} loading="eager" decoding="async" />}</div>
         <button type="button" className={doc.isVerified ? "outline-button" : "primary-button"} onClick={() => void verifyDocument(doc.id, !doc.isVerified)}>
           {doc.isVerified ? <><CheckCheck size={16}/> Desfazer conferência</> : <><BadgeCheck size={16}/> Marcar como verificado</>}
         </button>

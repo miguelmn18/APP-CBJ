@@ -47,7 +47,8 @@ export async function requireAdmin(req: AdminRequest, res: Response, next: NextF
     if (admin.mustChangePassword && !["/me", "/me/password", "/logout"].includes(req.path)) {
       return res.status(403).json({ message: "Altere sua senha inicial antes de acessar o painel." });
     }
-    await query(`UPDATE admin_sessions SET "lastSeenAt"=NOW() WHERE id=$1`, [admin.sessionId]);
+    // lastSeenAt é atualizado pelo heartbeat periódico do painel, não em toda
+    // requisição autenticada. Isso evita uma escrita extra no PostgreSQL por API call.
     next();
   } catch (error: any) {
     if (error?.name === "JsonWebTokenError" || error?.name === "TokenExpiredError") {

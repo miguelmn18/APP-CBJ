@@ -171,8 +171,9 @@ const GlobalBackButton = memo(function GlobalBackButton() {
     navigate("/", { replace: true });
   }, [navigate]);
 
-  // Na página inicial não há uma página anterior dentro do aplicativo.
-  if (location.pathname === "/") return null;
+  // O simulador possui seu próprio botão de etapa (<). O botão global "Voltar"
+  // usa o histórico de rotas e poderia mandar o cliente direto para a Home.
+  if (location.pathname === "/" || location.pathname === "/simular") return null;
 
   return (
     <button
