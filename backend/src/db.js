@@ -139,6 +139,34 @@ export async function initDb() {
       ALTER TABLE customer_documents ADD COLUMN IF NOT EXISTS "verifiedAt" TIMESTAMPTZ;
       ALTER TABLE customer_documents ADD COLUMN IF NOT EXISTS "verifiedBy" TEXT REFERENCES admins(id) ON DELETE SET NULL;
 
+      -- Estado civil e cônjuge. Migração aditiva: solicitações antigas continuam válidas (colunas nulas).
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "maritalStatus" VARCHAR(20);
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "spouseName" VARCHAR(120);
+      ALTER TABLE customer_requests ADD COLUMN IF NOT EXISTS "spousePhone" VARCHAR(20);
+
+      -- De quem é cada documento: HOLDER = quem iniciou a solicitação; SPOUSE = cônjuge.
+      -- Documentos já enviados ficam como HOLDER pelo valor padrão.
+      ALTER TABLE customer_documents ADD COLUMN IF NOT EXISTS "documentOwner" VARCHAR(10) NOT NULL DEFAULT 'HOLDER';
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_marital_status_check') THEN
+          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_marital_status_check
+            CHECK ("maritalStatus" IS NULL OR "maritalStatus" IN ('SINGLE','MARRIED'));
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_requests_spouse_required_check') THEN
+          ALTER TABLE customer_requests ADD CONSTRAINT customer_requests_spouse_required_check
+            CHECK ("maritalStatus" IS DISTINCT FROM 'MARRIED' OR ("spouseName" IS NOT NULL AND "spousePhone" IS NOT NULL));
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'customer_documents_owner_check') THEN
+          ALTER TABLE customer_documents ADD CONSTRAINT customer_documents_owner_check
+            CHECK ("documentOwner" IN ('HOLDER','SPOUSE'));
+        END IF;
+      END $$;
+
+      CREATE INDEX IF NOT EXISTS idx_customer_documents_request_owner ON customer_documents("requestId", "documentOwner");
+      CREATE INDEX IF NOT EXISTS idx_customer_requests_spouse_phone ON customer_requests("spousePhone") WHERE "spousePhone" IS NOT NULL;
+
       CREATE TABLE IF NOT EXISTS admin_audit_logs (
         id TEXT PRIMARY KEY,
         "adminId" TEXT NOT NULL REFERENCES admins(id),

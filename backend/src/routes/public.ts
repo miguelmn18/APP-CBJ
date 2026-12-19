@@ -43,6 +43,11 @@ function normalizeCustomerPhone(value: string) {
 const prepareSchema = z.object({
   fullName: z.string().trim().min(3).max(120),
   phone: z.string().trim().min(10).max(20),
+  maritalStatus: z.enum(["SINGLE", "MARRIED"]),
+  spouse: z.object({
+    fullName: z.string().trim().min(3).max(120),
+    phone: z.string().trim().min(10).max(20)
+  }).nullable().optional(),
   acquisitionType: z.enum(["FINANCING", "CONSORTIUM"]),
   houseStandard: z.enum(["BASIC", "STANDARD", "HIGH_STANDARD"]),
   privacyAccepted: z.literal(true),
@@ -50,10 +55,27 @@ const prepareSchema = z.object({
   analyticsSessionId: z.string().uuid().optional(),
   documents: z.array(z.object({
     documentTypeId: z.string().min(1).max(100),
+    owner: z.enum(["HOLDER", "SPOUSE"]).default("HOLDER"),
     originalName: z.string().trim().min(1).max(180),
     mimeType: z.enum(["image/jpeg", "image/png", "image/webp", "application/pdf"]),
     sizeBytes: z.number().int().positive()
   })).min(1).max(16)
+}).superRefine((data, ctx) => {
+  if (data.maritalStatus === "MARRIED" && !data.spouse) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["spouse"], message: "Informe os dados do(a) cônjuge." });
+  }
+  if (data.maritalStatus === "SINGLE" && data.spouse) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["spouse"], message: "Dados de cônjuge não podem ser enviados para o perfil solteiro(a)." });
+  }
+  if (data.maritalStatus !== "MARRIED" && data.documents.some(document => document.owner === "SPOUSE")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["documents"], message: "Documentos de cônjuge exigem estado civil casado(a)." });
+  }
+  if (data.maritalStatus === "MARRIED" && !data.documents.some(document => document.owner === "HOLDER")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["documents"], message: "Envie ao menos um documento do titular da solicitação." });
+  }
+  if (data.maritalStatus === "MARRIED" && !data.documents.some(document => document.owner === "SPOUSE")) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["documents"], message: "Envie ao menos um documento do(a) cônjuge." });
+  }
 });
 
 publicRouter.get("/document-types", async (_req, res, next) => {
@@ -129,12 +151,12 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       });
     }
 
-    const typeIds = parsed.data.documents.map(document => document.documentTypeId);
     const filesPerType = new Map<string, number>();
 
-    for (const typeId of typeIds) {
-      const count = (filesPerType.get(typeId) || 0) + 1;
-      filesPerType.set(typeId, count);
+    for (const document of parsed.data.documents) {
+      const countKey = `${document.owner}:${document.documentTypeId}`;
+      const count = (filesPerType.get(countKey) || 0) + 1;
+      filesPerType.set(countKey, count);
 
       if (count > 2) {
         return res.status(400).json({
@@ -152,16 +174,26 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       });
     }
 
-    const providedIds = new Set(typeIds);
-    if (activeTypes.some(type => type.required && !providedIds.has(String(type.id)))) {
-      return res.status(400).json({
-        message: "Envie todos os documentos obrigatórios."
-      });
+    const requiredTypes = activeTypes.filter(type => type.required).map(type => String(type.id));
+    const ownersToValidate = parsed.data.maritalStatus === "MARRIED" ? ["HOLDER", "SPOUSE"] : ["HOLDER"];
+    for (const owner of ownersToValidate) {
+      const providedForOwner = new Set(
+        parsed.data.documents.filter(document => document.owner === owner).map(document => document.documentTypeId)
+      );
+      if (requiredTypes.some(typeId => !providedForOwner.has(typeId))) {
+        return res.status(400).json({
+          message: owner === "SPOUSE"
+            ? "Envie todos os documentos obrigatórios do(a) cônjuge."
+            : "Envie todos os seus documentos obrigatórios."
+        });
+      }
     }
 
     let phone: string;
+    let spousePhone: string | null = null;
     try {
       phone = normalizeCustomerPhone(parsed.data.phone);
+      spousePhone = parsed.data.spouse ? normalizeCustomerPhone(parsed.data.spouse.phone) : null;
     } catch (error: any) {
       return res.status(400).json({ message: error.message });
     }
@@ -180,7 +212,8 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
         : `requests/${requestId}/${randomUUID()}`,
       originalName: document.originalName.replace(/[\\/\u0000-\u001f]/g, "_").slice(0, 180),
       mimeType: document.mimeType,
-      sizeBytes: document.sizeBytes
+      sizeBytes: document.sizeBytes,
+      owner: document.owner
     }));
 
     const sessionId = randomUUID();
@@ -188,6 +221,9 @@ publicRouter.post("/uploads/prepare", async (req, res, next) => {
       requestId,
       fullName: parsed.data.fullName,
       phone,
+      maritalStatus: parsed.data.maritalStatus || null,
+      spouseName: parsed.data.spouse?.fullName || null,
+      spousePhone,
       acquisitionType: parsed.data.acquisitionType,
       houseStandard: parsed.data.houseStandard,
       privacyAccepted: true,
@@ -242,6 +278,9 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
     phone: string;
     acquisitionType: "FINANCING" | "CONSORTIUM";
     houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD";
+    maritalStatus?: "SINGLE" | "MARRIED" | null;
+    spouseName?: string | null;
+    spousePhone?: string | null;
     privacyAccepted: boolean;
     privacyVersion: string;
     analyticsSessionId?: string | null;
@@ -253,6 +292,7 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
       originalName: string;
       mimeType: string;
       sizeBytes: number;
+      owner?: "HOLDER" | "SPOUSE";
     }>;
   };
 
@@ -340,12 +380,15 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
 
     await client.query(
       `INSERT INTO customer_requests
-       (id,"fullName",phone,"acquisitionType","houseStandard","privacyAccepted","privacyVersion","contactDueAt","loadTestRunId")
-       VALUES ($1,$2,$3,$4,$5,TRUE,$6,$7,$8)`,
+       (id,"fullName",phone,"maritalStatus","spouseName","spousePhone","acquisitionType","houseStandard","privacyAccepted","privacyVersion","contactDueAt","loadTestRunId")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,TRUE,$9,$10,$11)`,
       [
         payload.requestId,
         payload.fullName,
         payload.phone,
+        payload.maritalStatus || null,
+        payload.spouseName || null,
+        payload.spousePhone || null,
         payload.acquisitionType,
         payload.houseStandard,
         payload.privacyVersion,
@@ -355,11 +398,11 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
     );
 
     // Insere todos os documentos em uma única consulta, em vez de uma ida ao banco
-    // para cada arquivo. O limite atual é de 16 documentos (112 parâmetros), abaixo
+    // para cada arquivo. O limite atual é de 16 documentos (128 parâmetros), abaixo
     // do limite de parâmetros do PostgreSQL.
     const documentValues: Array<string | number> = [];
     const documentRows = payload.documents.map((document, index) => {
-      const offset = index * 7;
+      const offset = index * 8;
       documentValues.push(
         document.id,
         payload.requestId,
@@ -367,7 +410,8 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
         document.key,
         document.originalName,
         document.mimeType,
-        document.sizeBytes
+        document.sizeBytes,
+        document.owner || "HOLDER"
       );
 
       return `(
@@ -377,13 +421,14 @@ publicRouter.post("/requests/complete", async (req, res, next) => {
         $${offset + 4},
         $${offset + 5},
         $${offset + 6},
-        $${offset + 7}
+        $${offset + 7},
+        $${offset + 8}
       )`;
     });
 
     await client.query(
       `INSERT INTO customer_documents
-       (id,"requestId","documentTypeId","fileKey","originalName","mimeType","sizeBytes")
+       (id,"requestId","documentTypeId","fileKey","originalName","mimeType","sizeBytes","documentOwner")
        VALUES ${documentRows.join(",")}`,
       documentValues
     );

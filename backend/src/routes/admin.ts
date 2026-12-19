@@ -284,8 +284,8 @@ adminRouter.get("/requests", async (req: AdminRequest, res, next) => {
     const listValues = [...values, limit, offset];
     const result = await query(`
       SELECT r.id,r."fullName",r.phone,r.status,r."receivedAt",r."contactDueAt",r."updatedAt",
-        r."acquisitionType",r."houseStandard",
-        COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'isVerified',d.status='APPROVED','documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
+        r."acquisitionType",r."houseStandard",r."maritalStatus",r."spouseName",r."spousePhone",
+        COALESCE(json_agg(json_build_object('id',d.id,'originalName',d."originalName",'status',d.status,'isVerified',d.status='APPROVED','owner',d."documentOwner",'documentType',json_build_object('name',t.name))) FILTER (WHERE d.id IS NOT NULL),'[]') AS documents
       FROM customer_requests r
       LEFT JOIN customer_documents d ON d."requestId"=r.id
       LEFT JOIN document_types t ON t.id=d."documentTypeId"
@@ -345,11 +345,12 @@ adminRouter.get("/requests/:id", async (req: AdminRequest, res, next) => {
     const item = requestResult.rows[0];
     if (!item) return res.status(404).json({ message: "Solicitação não encontrada ou fora do período de acesso da sua conta." });
     const docsResult = await query(`
-      SELECT d.id,d."originalName",d.status,d."uploadedAt",d."fileKey",d."mimeType",d."verifiedAt",d."verifiedBy",t.name
+      SELECT d.id,d."originalName",d.status,d."uploadedAt",d."fileKey",d."mimeType",d."verifiedAt",d."verifiedBy",d."documentOwner",t.name
       FROM customer_documents d JOIN document_types t ON t.id=d."documentTypeId"
       WHERE d."requestId"=$1`, [req.params.id]);
     const docs = await Promise.all(docsResult.rows.map(async d => ({
       id: d.id, name: d.name, originalName: d.originalName, status: d.status,
+      owner: d.documentOwner || "HOLDER",
       mimeType: d.mimeType, isVerified: d.status === "APPROVED", verifiedAt: d.verifiedAt,
       uploadedAt: d.uploadedAt, viewUrl: await getPrivateFileUrl(d.fileKey)
     })));

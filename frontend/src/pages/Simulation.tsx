@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Camera, Check, ChevronLeft, ChevronRight, FileText, ShieldCheck, Upload, UserRound, X } from "lucide-react";
+import { Camera, Check, ChevronLeft, ChevronRight, FileText, ShieldCheck, Upload, UserRound, Users, X } from "lucide-react";
 import { Camera as NativeCamera, CameraResultType, CameraSource } from "@capacitor/camera";
 import { api } from "../api";
 import type { DocumentType } from "../types";
 import PrivacyPolicy from "./PrivacyPolicy";
 
+type Owner = "HOLDER" | "SPOUSE";
+type MaritalStatus = "SINGLE" | "MARRIED";
 type PickedFile = { file: File; preview: string; side: "front" | "back" | "whole" };
-type Picked = { type: DocumentType; front?: PickedFile; back?: PickedFile; whole?: PickedFile };
+type Picked = { owner: Owner; type: DocumentType; front?: PickedFile; back?: PickedFile; whole?: PickedFile };
 
 const ANALYTICS_SESSION_KEY = "cbj_public_funnel_session";
 
@@ -29,30 +31,60 @@ function trackPublicEvent(sessionId: string, event: "ENTRY" | "DOCUMENTS_STARTED
   });
 }
 
-const slides = [
-  { icon: "🧭", title: "Como funciona?", body: "Você envia seus dados e documentos para que a equipe responsável possa avaliar sua solicitação e entrar em contato." },
-  { icon: "📄", title: "Quais documentos?", body: "RG ou CNH, CPF quando necessário, comprovante de residência e comprovante de renda." },
-  { icon: "🔒", title: "Seus dados protegidos", body: "Os arquivos serão enviados em ambiente privado e acessados somente por pessoas autorizadas." },
-  { icon: "✨", title: "Você não paga nada agora", body: "O envio desta solicitação não gera cobrança. Condições, valores e eventual contratação serão explicados pela equipe." }
-];
+/**
+ * Quem recebe e analisa a solicitação depende da modalidade escolhida.
+ * `name` serve para "...para que {name} possa avaliar"; `by` serve para "...acessados {by}".
+ */
+const agencyCopy = {
+  FINANCING: {
+    name: "uma agência autorizada do Projeto Minha Casa Minha Vida",
+    by: "por uma agência autorizada do Projeto Minha Casa Minha Vida"
+  },
+  CONSORTIUM: {
+    name: "uma agência responsável pelo Consórcio Minha Casa Própria",
+    by: "por uma agência responsável pelo Consórcio Minha Casa Própria"
+  },
+  NONE: {
+    name: "a agência responsável",
+    by: "pela agência responsável"
+  }
+} as const;
+
+const onlyDigits = (value: string) => value.replace(/\D/g, "").slice(0, 11);
+const firstName = (full: string) => full.trim().split(/\s+/)[0] || "";
+const pickKey = (owner: Owner, typeId: string) => `${owner}:${typeId}`;
+
+function formatPhone(digits: string) {
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
 
 export default function Simulation() {
   const navigate = useNavigate();
   const [step, setStep] = useState(0);
   const [slide, setSlide] = useState(0);
   const [types, setTypes] = useState<DocumentType[]>([]);
+  const [typesLoading, setTypesLoading] = useState(true);
+  const [typesError, setTypesError] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const phoneDigits = phone.replace(/\D/g, "").slice(0, 11);
-  const formattedPhone = phoneDigits.length <= 2 ? phoneDigits : phoneDigits.length <= 6
-    ? `(${phoneDigits.slice(0, 2)}) ${phoneDigits.slice(2)}`
-    : phoneDigits.length <= 10
-      ? `(${phoneDigits.slice(0, 2)}) ${phoneDigits.slice(2, 6)}-${phoneDigits.slice(6)}`
-      : `(${phoneDigits.slice(0, 2)}) ${phoneDigits.slice(2, 7)}-${phoneDigits.slice(7)}`;
+  const [maritalStatus, setMaritalStatus] = useState<MaritalStatus | "">("");
+  const [spouseName, setSpouseName] = useState("");
+  const [spousePhone, setSpousePhone] = useState("");
+  const phoneDigits = onlyDigits(phone);
+  const spouseDigits = onlyDigits(spousePhone);
+  const formattedPhone = formatPhone(phoneDigits);
+  const formattedSpousePhone = formatPhone(spouseDigits);
+  const married = maritalStatus === "MARRIED";
+  const owners: Owner[] = married ? ["HOLDER", "SPOUSE"] : ["HOLDER"];
+  const spouseFirst = firstName(spouseName);
   const [acquisitionType, setAcquisitionType] = useState<"FINANCING" | "CONSORTIUM" | "">("");
   const [houseStandard, setHouseStandard] = useState<"BASIC" | "STANDARD" | "HIGH_STANDARD" | "">("");
   const [picked, setPicked] = useState<Record<string, Picked>>({});
   const [isMobile, setIsMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches || Boolean((window as any).Capacitor?.isNativePlatform?.()));
+  const [privacyOpen, setPrivacyOpen] = useState(false);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 767px)");
@@ -67,14 +99,54 @@ export default function Simulation() {
   const [done, setDone] = useState(false);
   const analyticsSessionId = useMemo(() => getAnalyticsSessionId(), []);
 
+  // Quem analisa a solicitação muda conforme a modalidade escolhida na primeira etapa.
+  const agency = agencyCopy[acquisitionType || "NONE"];
+  const slides = useMemo(() => [
+    { icon: "🧭", title: "Como funciona?", body: `Você envia seus dados e documentos para que ${agency.name} possa avaliar sua solicitação e entrar em contato.` },
+    { icon: "📄", title: "Quais documentos?", body: `RG ou CNH, CPF quando necessário, comprovante de residência e comprovante de renda.${married ? " Se você for casado(a), o(a) cônjuge também envia os documentos." : ""}` },
+    { icon: "🔒", title: "Seus dados protegidos", body: `Os arquivos serão enviados em ambiente privado e acessados somente ${agency.by}.` },
+    { icon: "✨", title: "Você não paga nada agora", body: `O envio desta solicitação não gera cobrança. Condições, valores e eventual contratação serão explicados ${agency.by}.` }
+  ], [agency, married]);
+
+  async function loadDocumentTypes() {
+    setTypesLoading(true);
+    setTypesError("");
+    try {
+      const result = await api<DocumentType[]>("/public/document-types");
+      if (!Array.isArray(result) || result.length === 0) {
+        throw new Error("A lista de documentos está vazia. Tente carregar novamente ou entre em contato com o suporte.");
+      }
+      setTypes(result);
+    } catch (e: unknown) {
+      setTypes([]);
+      setTypesError(e instanceof Error ? e.message : "Não foi possível carregar os tipos de documentos.");
+    } finally {
+      setTypesLoading(false);
+    }
+  }
+
   useEffect(() => {
     trackPublicEvent(analyticsSessionId, "ENTRY");
-    api<DocumentType[]>("/public/document-types").then(setTypes).catch(e => setError(e.message));
+    void loadDocumentTypes();
   }, [analyticsSessionId]);
 
   useEffect(() => {
     if (step === 3) trackPublicEvent(analyticsSessionId, "DOCUMENTS_STARTED");
   }, [step, analyticsSessionId]);
+
+  // Painel do aviso de privacidade: fecha com Esc e trava a rolagem da página por trás.
+  useEffect(() => {
+    if (!privacyOpen) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setPrivacyOpen(false); };
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [privacyOpen]);
+
   const progress = useMemo(() => [10, 28, 48, 72, 92][step] ?? 10, [step]);
 
   function fileFromDataUrl(dataUrl: string, filename: string) {
@@ -86,7 +158,23 @@ export default function Simulation() {
     return new File([bytes], filename, { type: mime });
   }
 
-  async function scan(type: DocumentType, side: "front" | "back" | "whole") {
+  function chooseMarital(status: MaritalStatus) {
+    setMaritalStatus(status);
+    if (status === "SINGLE") {
+      // Descarta os documentos já escolhidos para o(a) cônjuge.
+      setPicked(prev => {
+        const next: Record<string, Picked> = {};
+        for (const [key, item] of Object.entries(prev)) {
+          if (item.owner === "SPOUSE") {
+            [item.front, item.back, item.whole].forEach(part => { if (part?.preview) URL.revokeObjectURL(part.preview); });
+          } else next[key] = item;
+        }
+        return next;
+      });
+    }
+  }
+
+  async function scan(owner: Owner, type: DocumentType, side: "front" | "back" | "whole") {
     setError("");
     try {
       let file: File;
@@ -123,10 +211,12 @@ export default function Simulation() {
       }
       if (file.size > 12 * 1024 * 1024) throw new Error("Cada arquivo deve ter no máximo 12 MB.");
       const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
+      const key = pickKey(owner, type.id);
       setPicked(prev => ({
         ...prev,
-        [type.id]: {
-          ...(prev[type.id] || { type }),
+        [key]: {
+          ...(prev[key] || { owner, type }),
+          owner,
           type,
           [side]: { file, preview, side }
         }
@@ -136,47 +226,113 @@ export default function Simulation() {
     }
   }
 
-  function removeDocument(typeId: string) {
+  function removeDocument(owner: Owner, typeId: string) {
+    const key = pickKey(owner, typeId);
     setPicked(prev => {
       const copy = { ...prev };
-      const item = copy[typeId];
+      const item = copy[key];
       if (item) [item.front, item.back, item.whole].forEach(part => {
         if (part?.preview) URL.revokeObjectURL(part.preview);
       });
-      delete copy[typeId];
+      delete copy[key];
       return copy;
     });
   }
 
   function getSelectedFiles() {
-    return Object.values(picked).flatMap(item => {
-      const parts = isMobile
-        ? [item.front, item.back].filter((part): part is PickedFile => Boolean(part))
-        : [item.whole].filter((part): part is PickedFile => Boolean(part));
-      return parts.map(part => ({ type: item.type, ...part }));
-    });
+    return owners.flatMap(owner =>
+      Object.values(picked).filter(item => item.owner === owner).flatMap(item => {
+        const parts = isMobile
+          ? [item.front, item.back].filter((part): part is PickedFile => Boolean(part))
+          : [item.whole].filter((part): part is PickedFile => Boolean(part));
+        return parts.map(part => ({ owner, type: item.type, ...part }));
+      })
+    );
+  }
+
+  /** Impede que uma solicitação seja preparada sem documentos de cada responsável. */
+  function validateSelectedFiles(selectedFiles = getSelectedFiles()) {
+    if (selectedFiles.length === 0) {
+      return "Nenhum arquivo foi selecionado. Envie os documentos antes de continuar.";
+    }
+
+    if (!selectedFiles.some(item => item.owner === "HOLDER")) {
+      return "Selecione pelo menos um documento do titular da solicitação.";
+    }
+
+    if (married && !selectedFiles.some(item => item.owner === "SPOUSE")) {
+      return "Selecione pelo menos um documento do(a) cônjuge.";
+    }
+
+    const invalidFile = selectedFiles.find(item =>
+      !item.type?.id ||
+      !item.file ||
+      !item.file.name ||
+      !item.file.type ||
+      !Number.isFinite(item.file.size) ||
+      item.file.size <= 0
+    );
+
+    if (invalidFile) {
+      return "Um dos arquivos selecionados está inválido. Remova esse documento e selecione-o novamente.";
+    }
+
+    return "";
   }
 
   function getIncompleteDocuments() {
-    return types.filter(type => {
-      const item = picked[type.id];
+    return owners.flatMap(owner => types.filter(type => {
+      const item = picked[pickKey(owner, type.id)];
       if (!item) return type.required;
       return isMobile
         ? Boolean(item.front) !== Boolean(item.back)
         : !item.whole;
-    });
+    }).map(type => ({ owner, type })));
+  }
+
+  const incompleteLabel = (entry: { owner: Owner; type: DocumentType }) =>
+    entry.owner === "SPOUSE" ? `${entry.type.name} de ${spouseFirst || "cônjuge"}` : entry.type.name;
+
+  /** Valida o nome, o telefone, o estado civil, os dados do(a) cônjuge e o aceite. Retorna "" quando está tudo certo. */
+  function contactError() {
+    if (name.trim().length < 3 || phoneDigits.length < 10) return "Informe seu nome completo e um telefone válido.";
+    if (!maritalStatus) return "Informe se você é solteiro(a) ou casado(a).";
+    if (married && (spouseName.trim().length < 3 || spouseDigits.length < 10)) return "Informe o nome completo e um telefone válido do(a) cônjuge.";
+    if (!accepted) return "Marque a caixa para aceitar o aviso de privacidade antes de continuar.";
+    return "";
   }
 
   async function submit() {
     setError("");
+    if (typesLoading || typesError || types.length === 0) {
+      return setError("Não foi possível confirmar a lista de documentos. Tente carregar os documentos novamente antes de enviar.");
+    }
     if (!acquisitionType || !houseStandard) return setError("Selecione a modalidade e o padrão da casa.");
-    if (!name.trim() || phoneDigits.length < 10) return setError("Informe seu nome completo e um telefone válido.");
-    if (!accepted) return setError("É necessário ler e aceitar o aviso de privacidade.");
+    const contactProblem = contactError();
+    if (contactProblem) return setError(contactProblem);
     const incomplete = getIncompleteDocuments();
-    if (incomplete.length) return setError(`Complete os documentos: ${incomplete.map(m => m.name).join(", ")}. ${isMobile ? "Envie frente e verso de cada documento iniciado." : "Envie um PDF com frente e verso de cada documento obrigatório."}`);
+    if (incomplete.length) return setError(`Complete os documentos: ${incomplete.map(incompleteLabel).join(", ")}. ${isMobile ? "Envie frente e verso de cada documento iniciado." : "Envie um PDF com frente e verso de cada documento obrigatório."}`);
+
+    // Revalida no momento do envio. A validação da etapa anterior não substitui esta proteção.
+    const selectedFiles = getSelectedFiles();
+    const selectionError = validateSelectedFiles(selectedFiles);
+    if (selectionError) return setError(selectionError);
+
+    const documentsPayload = selectedFiles.map(item => ({
+      documentTypeId: String(item.type.id),
+      owner: item.owner,
+      originalName: `${item.type.name} - ${item.side === "front" ? "FRENTE" : item.side === "back" ? "VERSO" : "FRENTE E VERSO"} - ${item.file.name}`,
+      mimeType: item.file.type,
+      sizeBytes: item.file.size
+    }));
+
+    // Última barreira: nunca chamar o backend com documents vazio.
+    if (documentsPayload.length === 0) {
+      return setError("Nenhum documento foi preparado para envio. Volte e selecione os arquivos.");
+    }
+
     setLoading(true);
     try {
-      const selectedFiles = getSelectedFiles();
       const prepared = await api<{
         uploadSessionId: string;
         expiresInMinutes: number;
@@ -190,21 +346,22 @@ export default function Simulation() {
       }>("/public/uploads/prepare", {
         method: "POST",
         body: JSON.stringify({
-          fullName: name,
+          fullName: name.trim(),
           phone: `+55${phoneDigits}`,
+          maritalStatus,
+          spouse: married ? { fullName: spouseName.trim(), phone: `+55${spouseDigits}` } : null,
           acquisitionType,
           houseStandard,
           privacyAccepted: true,
           privacyVersion: import.meta.env.VITE_PRIVACY_VERSION || "v1",
           analyticsSessionId,
-          documents: selectedFiles.map(item => ({
-            documentTypeId: item.type.id,
-            originalName: `${item.type.name} - ${item.side === "front" ? "FRENTE" : item.side === "back" ? "VERSO" : "FRENTE E VERSO"} - ${item.file.name}`,
-            mimeType: item.file.type,
-            sizeBytes: item.file.size
-          }))
+          documents: documentsPayload
         })
       });
+
+      if (!Array.isArray(prepared.uploads) || prepared.uploads.length !== selectedFiles.length) {
+        throw new Error("O servidor não preparou todos os arquivos. Nenhum documento foi enviado; tente novamente.");
+      }
 
       // O arquivo é enviado diretamente ao R2; o backend não mantém 50 uploads em memória.
       const uploadResults = await Promise.allSettled(selectedFiles.map(async (item, index) => {
@@ -232,11 +389,13 @@ export default function Simulation() {
     }
   }
 
+  const privacyButton = (label: string) => <button type="button" className="link-button" onClick={() => setPrivacyOpen(true)}>{label}</button>;
+
   if (done) return <main className="flow-shell"><section className="success-card">
     <div className="success-icon"><Check size={36}/></div><span className="eyebrow">ENVIO CONCLUÍDO</span>
     <h1>Recebemos sua documentação!</h1>
     <p>Sua documentação foi recebida. Você receberá uma notificação em até <b>48 horas</b> com o resultado da análise, pelo telefone informado.</p>
-    <div className="success-detail"><ShieldCheck/> Seus documentos foram enviados para análise em ambiente privado.</div>
+    <div className="success-detail"><ShieldCheck/> Seus documentos foram enviados para análise em ambiente privado, acessado somente {agency.by}.</div>
     <button className="primary-button full" onClick={() => navigate("/")}>Voltar ao início</button>
   </section></main>;
 
@@ -252,25 +411,25 @@ export default function Simulation() {
         <h2>1. Modalidade de aquisição</h2>
         <div className="choice-grid">
           <button type="button" className={`choice-card ${acquisitionType === "FINANCING" ? "selected" : ""}`} aria-pressed={acquisitionType === "FINANCING"} onClick={() => setAcquisitionType("FINANCING")}>
-            <span className="choice-symbol">⌂</span><b>Casa financiada</b><small>Quero adquirir por financiamento.</small>
+            <span className="choice-symbol">⌂</span><b>Projeto minha casa minha vida</b><small>Quero adquirir pelo Projeto minha casa minha vida .</small>
             {acquisitionType === "FINANCING" && <Check className="choice-check"/>}
           </button>
           <button type="button" className={`choice-card ${acquisitionType === "CONSORTIUM" ? "selected" : ""}`} aria-pressed={acquisitionType === "CONSORTIUM"} onClick={() => setAcquisitionType("CONSORTIUM")}>
-            <span className="choice-symbol">▦</span><b>Casa por consórcio</b><small>Quero adquirir por consórcio.</small>
+            <span className="choice-symbol">▦</span><b>Consórcio minha casa própria</b><small>Quero adquirir pelo Consórcio minha casa própria.</small>
             {acquisitionType === "CONSORTIUM" && <Check className="choice-check"/>}
           </button>
         </div>
       </div>
 
       <div className="choice-group">
-        <h2>2. Padrão da casa</h2>
+        <h2>2. Perfil de casa que o cliente procura</h2>
         <div className="choice-grid choice-grid-three">
           <button type="button" className={`choice-card ${houseStandard === "BASIC" ? "selected" : ""}`} aria-pressed={houseStandard === "BASIC"} onClick={() => setHouseStandard("BASIC")}>
-            <span className="choice-symbol">⌂</span><b>Básica</b><small>Projeto essencial.</small>
+            <span className="choice-symbol">⌂</span><b>Padrão</b><small>Projeto essencial.</small>
             {houseStandard === "BASIC" && <Check className="choice-check"/>}
           </button>
           <button type="button" className={`choice-card ${houseStandard === "STANDARD" ? "selected" : ""}`} aria-pressed={houseStandard === "STANDARD"} onClick={() => setHouseStandard("STANDARD")}>
-            <span className="choice-symbol">⌂</span><b>Padrão</b><small>Mais conforto.</small>
+            <span className="choice-symbol">⌂</span><b>Padrão médio</b><small>Mais conforto.</small>
             {houseStandard === "STANDARD" && <Check className="choice-check"/>}
           </button>
           <button type="button" className={`choice-card ${houseStandard === "HIGH_STANDARD" ? "selected" : ""}`} aria-pressed={houseStandard === "HIGH_STANDARD"} onClick={() => setHouseStandard("HIGH_STANDARD")}>
@@ -296,49 +455,154 @@ export default function Simulation() {
       <span className="eyebrow">SEUS DADOS</span><h1>Como podemos<br/>falar com você?</h1><p className="muted">Informe seus dados para identificar sua solicitação.</p>
       <label className="field-label">Nome completo<input value={name} onChange={e => setName(e.target.value)} placeholder="Digite seu nome completo" autoComplete="name"/></label>
       <label className="field-label">Telefone / WhatsApp
-        <div className="phone-input-group"><span className="phone-country-code">+55</span><input value={formattedPhone} onChange={e => setPhone(e.target.value.replace(/\D/g, "").slice(0, 11))} placeholder="(00) 00000-0000" inputMode="numeric" autoComplete="tel-national" aria-label="DDD e número de telefone"/></div>
+        <div className="phone-input-group"><span className="phone-country-code">+55</span><input value={formattedPhone} onChange={e => setPhone(onlyDigits(e.target.value))} placeholder="(00) 00000-0000" inputMode="numeric" autoComplete="tel-national" aria-label="DDD e número de telefone"/></div>
         <small className="field-hint">Informe somente o DDD e o número do celular.</small>
       </label>
-      <label className="consent"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)}/><span>Li e concordo com o <a href="#politica-privacidade">aviso de privacidade</a> e autorizo o uso dos dados para análise e contato sobre esta solicitação.</span></label>
-      <button className="primary-button full" onClick={() => { if (name.trim().length < 3 || phoneDigits.length < 10 || !accepted) setError("Preencha seu nome, telefone e aceite o aviso de privacidade."); else setStep(3); }}>Continuar <ChevronRight size={18}/></button>
+
+      <div className="choice-group">
+        <h2>Estado civil</h2>
+        <div className="choice-grid">
+          <button type="button" className={`choice-card ${maritalStatus === "SINGLE" ? "selected" : ""}`} aria-pressed={maritalStatus === "SINGLE"} onClick={() => chooseMarital("SINGLE")}>
+            <span className="choice-symbol"><UserRound size={20}/></span><b>Solteiro(a)</b><small>Envio apenas os meus dados.</small>
+            {maritalStatus === "SINGLE" && <Check className="choice-check"/>}
+          </button>
+          <button type="button" className={`choice-card ${maritalStatus === "MARRIED" ? "selected" : ""}`} aria-pressed={maritalStatus === "MARRIED"} onClick={() => chooseMarital("MARRIED")}>
+            <span className="choice-symbol"><Users size={20}/></span><b>Casado(a)</b><small>Envio também os dados do(a) cônjuge.</small>
+            {maritalStatus === "MARRIED" && <Check className="choice-check"/>}
+          </button>
+        </div>
+      </div>
+
+      {married && <div className="spouse-fields">
+        <label className="field-label">Nome completo do(a) cônjuge<input value={spouseName} onChange={e => setSpouseName(e.target.value)} placeholder="Digite o nome completo do(a) cônjuge" autoComplete="off"/></label>
+        <label className="field-label">Telefone / WhatsApp do(a) cônjuge
+          <div className="phone-input-group"><span className="phone-country-code">+55</span><input value={formattedSpousePhone} onChange={e => setSpousePhone(onlyDigits(e.target.value))} placeholder="(00) 00000-0000" inputMode="numeric" autoComplete="off" aria-label="DDD e número de telefone do cônjuge"/></div>
+          <small className="field-hint">Os documentos do(a) cônjuge serão pedidos na próxima etapa.</small>
+        </label>
+      </div>}
+
+      <div className="consent">
+        <input
+          id="privacy-consent"
+          type="checkbox"
+          checked={accepted}
+          onChange={e => {
+            setAccepted(e.currentTarget.checked);
+            if (e.currentTarget.checked) setError("");
+          }}
+        />
+        <div className="consent-copy">
+          <label htmlFor="privacy-consent">
+            Li e concordo com o aviso de privacidade e autorizo o uso dos dados {agency.by} para análise e contato sobre esta solicitação.
+          </label>
+          {privacyButton("Ler política completa")}
+        </div>
+      </div>
+      <button className="primary-button full" onClick={() => {
+        const problem = contactError();
+        if (problem) setError(problem);
+        else {
+          setError("");
+          setStep(3);
+        }
+      }}>Continuar <ChevronRight size={18}/></button>
     </section>}
     {step === 3 && <section className="flow-content">
-      <span className="eyebrow">DOCUMENTAÇÃO</span><h1>Agora, seus<br/>documentos.</h1>
+      <span className="eyebrow">DOCUMENTAÇÃO</span><h1>{married ? <>Agora, os documentos<br/>de vocês dois.</> : <>Agora, seus<br/>documentos.</>}</h1>
       <p className="muted">{isMobile ? "No celular, fotografe a frente e o verso separadamente." : "No computador, envie um único PDF contendo a frente e o verso de cada documento."}</p>
-      <div className="document-list">{types.map(type => {
-        const item = picked[type.id];
-        const complete = isMobile ? Boolean(item?.front && item?.back) : Boolean(item?.whole);
-        return <article className="document-item document-item-expanded" key={type.id}>
-          <div className="doc-icon"><FileText/></div>
-          <div className="doc-info"><b>{type.name}</b><small>{type.description || (type.required ? "Documento solicitado" : "Opcional")}</small><span className={complete ? "doc-state uploaded" : "doc-state"}>{complete ? "Documento completo" : type.required ? "Obrigatório" : "Opcional"}</span></div>
-          {isMobile ? <div className="document-sides">
-            {(["front", "back"] as const).map(side => {
-              const part = item?.[side];
-              return <div className="document-side" key={side}>
-                <button className={part ? "scan-button scanned" : "scan-button"} onClick={() => scan(type, side)}>{part ? <Check size={16}/> : <Camera size={16}/>}<span>{part ? "Trocar" : side === "front" ? "Fotografar frente" : "Fotografar verso"}</span></button>
-                {part?.preview && <img className="doc-preview" src={part.preview} alt={`${type.name} - ${side === "front" ? "frente" : "verso"}`}/>}
-              </div>;
-            })}
-          </div> : <div className="document-pdf">
-            <button className={item?.whole ? "scan-button scanned" : "scan-button"} onClick={() => scan(type, "whole")}>{item?.whole ? <Check size={16}/> : <Upload size={16}/>}<span>{item?.whole ? "Trocar PDF" : "Enviar PDF frente e verso"}</span></button>
-            {item?.whole && <small className="pdf-selected">{item.whole.file.name}</small>}
-          </div>}
-          {item && <button className="remove-file" onClick={() => removeDocument(type.id)}>Remover documento</button>}
-        </article>;
-      })}</div>
+      {typesLoading && <div className="document-types-status" role="status" aria-live="polite">Carregando a lista de documentos...</div>}
+      {!typesLoading && typesError && <div className="document-types-error" role="alert">
+        <p>{typesError}</p>
+        <button type="button" className="secondary-button" onClick={() => void loadDocumentTypes()}>Tentar novamente</button>
+      </div>}
+      {!typesLoading && !typesError && types.length > 0 && owners.map(owner => <div className="choice-group" key={owner}>
+        {married && <h2>{owner === "HOLDER" ? "Seus documentos" : `Documentos de ${spouseFirst || "cônjuge"}`}</h2>}
+        <div className="document-list">{types.map(type => {
+          const item = picked[pickKey(owner, type.id)];
+          const complete = isMobile ? Boolean(item?.front && item?.back) : Boolean(item?.whole);
+          return <article className="document-item document-item-expanded" key={type.id}>
+            <div className="doc-icon"><FileText/></div>
+            <div className="doc-info"><b>{type.name}</b><small>{type.description || (type.required ? "Documento solicitado" : "Opcional")}</small><span className={complete ? "doc-state uploaded" : "doc-state"}>{complete ? "Documento completo" : type.required ? "Obrigatório" : "Opcional"}</span></div>
+            {isMobile ? <div className="document-sides">
+              {(["front", "back"] as const).map(side => {
+                const part = item?.[side];
+                return <div className="document-side" key={side}>
+                  <button className={part ? "scan-button scanned" : "scan-button"} onClick={() => scan(owner, type, side)}>{part ? <Check size={16}/> : <Camera size={16}/>}<span>{part ? "Trocar" : side === "front" ? "Fotografar frente" : "Fotografar verso"}</span></button>
+                  {part?.preview && <img className="doc-preview" src={part.preview} alt={`${type.name} - ${side === "front" ? "frente" : "verso"}`}/>}
+                </div>;
+              })}
+            </div> : <div className="document-pdf">
+              <button className={item?.whole ? "scan-button scanned" : "scan-button"} onClick={() => scan(owner, type, "whole")}>{item?.whole ? <Check size={16}/> : <Upload size={16}/>}<span>{item?.whole ? "Trocar PDF" : "Enviar PDF frente e verso"}</span></button>
+              {item?.whole && <small className="pdf-selected">{item.whole.file.name}</small>}
+            </div>}
+            {item && <button className="remove-file" onClick={() => removeDocument(owner, type.id)}>Remover documento</button>}
+          </article>;
+        })}</div>
+      </div>)}
       <div className="upload-note"><ShieldCheck size={17}/> Arquivos de até 12 MB cada. O envio é feito diretamente ao armazenamento privado Cloudflare R2.</div>
-      <button className="primary-button full" onClick={() => { const missing = getIncompleteDocuments(); if (missing.length) setError(`Complete: ${missing.map(m => m.name).join(", ")}.`); else setStep(4); }}>Revisar envio <ChevronRight size={18}/></button>
+      <button
+        className="primary-button full"
+        disabled={typesLoading || Boolean(typesError) || types.length === 0}
+        onClick={() => {
+          if (typesLoading || typesError || types.length === 0) {
+            setError("A lista de documentos ainda não está disponível. Tente carregar novamente.");
+            return;
+          }
+          const missing = getIncompleteDocuments();
+          if (missing.length) {
+            setError(`Complete: ${missing.map(incompleteLabel).join(", ")}.`);
+            return;
+          }
+
+          const selectedFiles = getSelectedFiles();
+          const selectionError = validateSelectedFiles(selectedFiles);
+          if (selectionError) {
+            setError(selectionError);
+            return;
+          }
+
+          setError("");
+          setStep(4);
+        }}
+      >Revisar envio <ChevronRight size={18}/></button>
     </section>}
     {step === 4 && <section className="flow-content">
       <span className="eyebrow">REVISÃO FINAL</span><h1>Está tudo<br/>pronto?</h1><p className="muted">Confira seus dados e documentos antes de enviar.</p>
-      <div className="review-card"><div><UserRound/><span><small>Nome</small><b>{name}</b></span></div><div><span className="review-spacer"/><span><small>Telefone</small><b>+55 {formattedPhone}</b></span></div><div><span className="review-spacer"/><span><small>Modalidade</small><b>{acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio"}</b></span></div><div><span className="review-spacer"/><span><small>Padrão da casa</small><b>{houseStandard === "BASIC" ? "Básica" : houseStandard === "STANDARD" ? "Padrão" : "Alto padrão"}</b></span></div></div>
-      <div className="review-card">{Object.values(picked).map(item => <div key={item.type.id}><FileText/><span><small>Documento</small><b>{item.type.name} — {isMobile ? `${item.front ? "Frente" : ""}${item.front && item.back ? " e " : ""}${item.back ? "Verso" : ""}` : "PDF frente e verso"}</b></span><Check className="review-check"/></div>)}</div>
-      <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e a equipe terá até 48 horas para entrar em contato.</div>
+      <div className="review-card">
+        <div><UserRound/><span><small>Nome</small><b>{name}</b></span></div>
+        <div><span className="review-spacer"/><span><small>Telefone</small><b>+55 {formattedPhone}</b></span></div>
+        <div><span className="review-spacer"/><span><small>Estado civil</small><b>{married ? "Casado(a)" : "Solteiro(a)"}</b></span></div>
+        {married && <div><Users/><span><small>Cônjuge</small><b>{spouseName}</b></span></div>}
+        {married && <div><span className="review-spacer"/><span><small>Telefone do(a) cônjuge</small><b>+55 {formattedSpousePhone}</b></span></div>}
+        <div><span className="review-spacer"/><span><small>Modalidade</small><b>{acquisitionType === "FINANCING" ? "Casa financiada" : "Casa por consórcio"}</b></span></div>
+        <div><span className="review-spacer"/><span><small>Padrão da casa</small><b>{houseStandard === "BASIC" ? "Básica" : houseStandard === "STANDARD" ? "Padrão" : "Alto padrão"}</b></span></div>
+      </div>
+      <div className="review-card">{owners.flatMap(owner => Object.values(picked).filter(item => item.owner === owner)).map(item => <div key={pickKey(item.owner, item.type.id)}><FileText/><span><small>{item.owner === "SPOUSE" ? `Documento de ${spouseFirst || "cônjuge"}` : "Documento"}</small><b>{item.type.name} — {isMobile ? `${item.front ? "Frente" : ""}${item.front && item.back ? " e " : ""}${item.back ? "Verso" : ""}` : "PDF frente e verso"}</b></span><Check className="review-check"/></div>)}</div>
+      <div className="privacy-hint"><ShieldCheck size={17}/> Ao enviar, sua solicitação será registrada e {agency.name} terá até 48 horas para entrar em contato.</div>
       <button className="primary-button full" disabled={loading} onClick={submit}>{loading ? "Enviando documentos ao ambiente seguro..." : "Enviar documentação"} <ArrowIcon/></button>
     </section>}
     {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}>Fechar</button></div>}
-    <footer className="flow-footer">Seus dados são tratados conforme o aviso de privacidade.</footer>
-    <PrivacyPolicy />
+    <footer className="flow-footer">Seus dados são tratados conforme o {privacyButton("aviso de privacidade")}.</footer>
+
+    {privacyOpen && <div className="modal-backdrop" onClick={() => setPrivacyOpen(false)}>
+      <section className="detail-modal privacy-modal" role="dialog" aria-modal="true" aria-labelledby="privacy-modal-title" onClick={e => e.stopPropagation()}>
+        <div className="modal-head"><div><span className="eyebrow">SEUS DADOS</span><h2 id="privacy-modal-title">Aviso de privacidade</h2></div><button type="button" className="icon-button" aria-label="Fechar aviso de privacidade" onClick={() => setPrivacyOpen(false)}><X/></button></div>
+        <div className="privacy-modal-body"><PrivacyPolicy /></div>
+        <div className="privacy-modal-actions">
+          <button
+            type="button"
+            className="primary-button full"
+            onClick={() => {
+              setAccepted(true);
+              setPrivacyOpen(false);
+              setError("");
+            }}
+          >
+            Li e aceito o aviso de privacidade
+          </button>
+        </div>
+      </section>
+    </div>}
   </main>;
 }
 

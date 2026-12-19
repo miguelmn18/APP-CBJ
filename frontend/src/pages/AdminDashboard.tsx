@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Search, LogOut, FileText, Clock3, Users, CheckCircle2, ExternalLink,
   Plus, X, UserPlus, ShieldCheck, UserCog, KeyRound, ChevronLeft, ChevronRight,
-  Menu, BarChart3, LayoutDashboard, RefreshCw, MessageCircle, BadgeCheck, Settings, CheckCheck, Trash2, SlidersHorizontal
+  Menu, BarChart3, LayoutDashboard, RefreshCw, MessageCircle, BadgeCheck, Settings, CheckCheck, Trash2, SlidersHorizontal, UserRound
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -10,6 +10,8 @@ import { statusLabels, statusGroups, selectableStatuses, whatsappStatuses, type 
 import { getAdminToken, getAdminValue, clearAdminSession } from "../session";
 
 type Role = "BOSS" | "STAFF";
+type DocOwner = "HOLDER" | "SPOUSE";
+type MaritalStatus = "SINGLE" | "MARRIED";
 type Dashboard = {
   total: number; received: number; pending: number; inReview: number;
   contacted: number; completed: number; documents: number; role: Role; scope: string;
@@ -19,12 +21,15 @@ type RequestItem = {
   receivedAt: string; contactDueAt: string;
   acquisitionType: "FINANCING" | "CONSORTIUM" | null;
   houseStandard: "BASIC" | "STANDARD" | "HIGH_STANDARD" | null;
-  documents: Array<{ id: string; originalName: string; status: string; isVerified?: boolean; documentType: { name: string } }>;
+  maritalStatus?: MaritalStatus | null;
+  spouseName?: string | null;
+  spousePhone?: string | null;
+  documents: Array<{ id: string; originalName: string; status: string; isVerified?: boolean; owner?: DocOwner; documentType: { name: string } }>;
 };
 type RequestPage = { items: RequestItem[]; total: number; page: number; limit: number; pages: number; counts?: Record<string, number> };
 type Detail = Omit<RequestItem, "documents"> & {
   notes?: string;
-  documents: Array<{ id: string; name: string; originalName: string; status: string; mimeType: string; isVerified: boolean; verifiedAt?: string | null; uploadedAt: string; viewUrl: string }>;
+  documents: Array<{ id: string; name: string; originalName: string; status: string; mimeType: string; isVerified: boolean; verifiedAt?: string | null; uploadedAt: string; viewUrl: string; owner?: DocOwner }>;
 };
 type AdminUser = {
   id: string; name: string; email: string; phone: string; cpf?: string; state?: string; city?: string;
@@ -71,6 +76,7 @@ export default function AdminDashboard() {
   const [filtersOpen, setFiltersOpen] = useState(false); // só afeta o layout mobile
   const listSeq = useRef(0);
   const [selected, setSelected] = useState<Detail | null>(null);
+  const [reviewOwner, setReviewOwner] = useState<DocOwner | null>(null); // quem está com os documentos abertos (só para casados)
   const [types, setTypes] = useState<any[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [showTypes, setShowTypes] = useState(false);
@@ -208,13 +214,29 @@ export default function AdminDashboard() {
     return () => window.clearTimeout(timer);
   }, [me?.id, tab, query, acqFilter, stdFilter, fromDate, toDate, page]);
 
-  async function openRequest(id: string) {
+  async function openRequest(id: string, keepOwner = false) {
     try {
       const detail = await api<Detail>(`/admin/requests/${id}`, {}, token());
       setSelected(detail);
       setDocumentIndex(0);
+      if (!keepOwner) setReviewOwner(null);
     } catch (e: any) { setError(e.message); }
   }
+
+  // Casado(a): o painel tem dois níveis (escolha do perfil e documentos). X, clique fora e Esc voltam um nível.
+  const isMarried = selected?.maritalStatus === "MARRIED";
+  const activeOwner: DocOwner = reviewOwner ?? "HOLDER";
+  function closeCurrentPanel() {
+    if (selected && isMarried && reviewOwner) { setReviewOwner(null); setDocumentIndex(0); }
+    else { setSelected(null); setReviewOwner(null); }
+  }
+
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeCurrentPanel(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, reviewOwner]);
 
   async function verifyDocument(documentId: string, verified: boolean) {
     if (!selected) return;
@@ -222,7 +244,7 @@ export default function AdminDashboard() {
       await api(`/admin/requests/${selected.id}/documents/${documentId}/verification`, {
         method: "PATCH", body: JSON.stringify({ verified })
       }, token());
-      await openRequest(selected.id);
+      await openRequest(selected.id, true);
       await loadRequests();
       setNotice(verified ? "Documento marcado como verificado." : "Conferência do documento desfeita.");
     } catch (e: any) { setError(e.message); }
@@ -257,7 +279,7 @@ export default function AdminDashboard() {
       await api(`/admin/requests/${id}/status`, {
         method: "PATCH", body: JSON.stringify({ status })
       }, token());
-      if (selected?.id === id) await openRequest(id);
+      if (selected?.id === id) await openRequest(id, true);
       await Promise.all([loadRequests(), refreshStats()]);
       setNotice(`Situação atualizada para "${statusLabels[status]}". O registro agora está no campo correspondente e só muda se alguém alterar.`);
     } catch (e: any) { setError(e.message); }
@@ -289,7 +311,7 @@ export default function AdminDashboard() {
       const result = await api<{ deleted: number; filesFailed: number }>("/admin/requests/bulk-delete", {
         method: "POST", body: JSON.stringify({ ids })
       }, token());
-      setChecked(new Set()); setSelected(null);
+      setChecked(new Set()); setSelected(null); setReviewOwner(null);
       await Promise.all([loadRequests(), refreshStats()]);
       setNotice(result.filesFailed
         ? `${result.deleted} registro(s) apagado(s). ${result.filesFailed} arquivo(s) não puderam ser removidos do armazenamento.`
@@ -341,6 +363,42 @@ export default function AdminDashboard() {
     try { await api("/admin/logout", { method: "POST" }, token()); } catch {}
     clearAdminSession();
     navigate("/admin");
+  }
+
+  const secureNote = <p className="secure-note">Os links dos documentos expiram após 3 minutos. O servidor valida novamente a permissão antes de emitir cada link.</p>;
+
+  // Contato, situação, WhatsApp e exclusão: valem para a solicitação inteira.
+  function renderRequestActions(item: Detail) {
+    return <>
+      {whatsappStatuses.includes(item.status)
+        ? <div className="whatsapp-ready"><div><BadgeCheck size={18}/><span><b>Análise {item.status === "REJECTED" ? "reprovada" : "concluída"}</b><small>Envio manual, um cliente por vez, pelo WhatsApp conectado neste aparelho{whatsAppSettings.phone ? ` (número da empresa: ${whatsAppSettings.phone})` : ""}.</small></span></div><button type="button" className="whatsapp-contact-button" onClick={() => openWhatsApp(item)}><MessageCircle size={17}/> Abrir WhatsApp do cliente</button></div>
+        : <div className="verification-hint"><ShieldCheck size={17}/> O botão de WhatsApp é liberado quando a situação for Aprovada ou Reprovada.</div>}
+      <label className="field-label">Atualizar situação
+        <select value={item.status} onChange={e => void changeStatus(item.id, e.target.value as RequestStatus)}>{[...new Set([...selectableStatuses, item.status])].map(st => <option key={st} value={st}>{statusLabels[st]}</option>)}</select>
+      </label>
+      {isBoss && <button type="button" className="danger-button full" disabled={deleting} onClick={() => void deleteRequests([item.id])}><Trash2 size={15}/> Apagar este registro</button>}
+      {secureNote}
+    </>;
+  }
+
+  function renderDocumentReview(docs: Detail["documents"]) {
+    const index = Math.min(documentIndex, Math.max(0, docs.length - 1));
+    const doc = docs[index];
+    const isPdf = doc ? doc.mimeType === "application/pdf" || doc.originalName.toLowerCase().endsWith(".pdf") : false;
+    return <>
+      <div className="documents-carousel-heading"><div><h3>Documentos enviados</h3><small>{docs.length} arquivo(s) · {docs.filter(d => d.isVerified).length} verificado(s)</small></div>
+        <div className="documents-carousel-controls"><button type="button" className="icon-button" aria-label="Documento anterior" disabled={index <= 0} onClick={() => setDocumentIndex(Math.max(0, index - 1))}><ChevronLeft/></button><span>{docs.length ? index + 1 : 0} / {docs.length}</span><button type="button" className="icon-button" aria-label="Próximo documento" disabled={index >= docs.length - 1} onClick={() => setDocumentIndex(Math.min(docs.length - 1, index + 1))}><ChevronRight/></button></div>
+      </div>
+      {doc ? <article className="document-review-card">
+        <div className="document-review-meta"><div><b>{doc.name}</b><small>{doc.originalName}</small></div><span className={`document-verified-pill ${doc.isVerified ? "verified" : "pending"}`}>{doc.isVerified ? "Verificado" : "Pendente de conferência"}</span></div>
+        <div className="document-preview-frame">{isPdf
+          ? <iframe title={`Visualização de ${doc.name}`} src={`${doc.viewUrl}#toolbar=0&navpanes=0`} />
+          : <img src={doc.viewUrl} alt={`Documento ${doc.name}`} />}</div>
+        <button type="button" className={doc.isVerified ? "outline-button" : "primary-button"} onClick={() => void verifyDocument(doc.id, !doc.isVerified)}>
+          {doc.isVerified ? <><CheckCheck size={16}/> Desfazer conferência</> : <><BadgeCheck size={16}/> Marcar como verificado</>}
+        </button>
+      </article> : <div className="empty-state">Nenhum documento enviado por esta pessoa.</div>}
+    </>;
   }
 
   return <main className="dashboard-shell">
@@ -600,41 +658,61 @@ export default function AdminDashboard() {
       <p className="secure-note">O botão de WhatsApp aparece nos campos Aprovadas e Reprovadas, para o usuário-chefe e para os vendedores, e envia um cliente por vez. Quem envia ainda precisa confirmar o envio no WhatsApp.</p>
     </section>}
 
-    {selected && <div className="modal-backdrop" onClick={() => setSelected(null)}>
-      <section className="detail-modal" onClick={e => e.stopPropagation()}>
-        <div className="modal-head"><div><span className="eyebrow">DETALHES DA SOLICITAÇÃO</span><h2>{selected.fullName}</h2></div><button className="icon-button" onClick={() => setSelected(null)}><X/></button></div>
-        <p>{selected.phone}</p>
-        <div className="detail-meta"><span>Recebido: {new Date(selected.receivedAt).toLocaleString("pt-BR")}</span><span>Prazo: {new Date(selected.contactDueAt).toLocaleString("pt-BR")}</span></div>
-        <div className="request-choice-summary">
-          <div><small>Modalidade escolhida</small><b>{selected.acquisitionType === "FINANCING" ? "Casa financiada" : selected.acquisitionType === "CONSORTIUM" ? "Casa por consórcio" : "Não informada"}</b></div>
-          <div><small>Padrão da casa</small><b>{selected.houseStandard === "BASIC" ? "Básica" : selected.houseStandard === "STANDARD" ? "Padrão" : selected.houseStandard === "HIGH_STANDARD" ? "Alto padrão" : "Não informado"}</b></div>
-        </div>
-        <div className="documents-carousel-heading"><div><h3>Documentos enviados</h3><small>{selected.documents.length} arquivo(s) · {selected.documents.filter(d => d.isVerified).length} verificado(s)</small></div>
-          <div className="documents-carousel-controls"><button type="button" className="icon-button" aria-label="Documento anterior" disabled={documentIndex <= 0} onClick={() => setDocumentIndex(i => Math.max(0, i - 1))}><ChevronLeft/></button><span>{selected.documents.length ? documentIndex + 1 : 0} / {selected.documents.length}</span><button type="button" className="icon-button" aria-label="Próximo documento" disabled={documentIndex >= selected.documents.length - 1} onClick={() => setDocumentIndex(i => Math.min(selected.documents.length - 1, i + 1))}><ChevronRight/></button></div>
-        </div>
-        {selected.documents.length > 0 && (() => {
-          const doc = selected.documents[documentIndex];
-          const isPdf = doc.mimeType === "application/pdf" || doc.originalName.toLowerCase().endsWith(".pdf");
-          return <article className="document-review-card">
-            <div className="document-review-meta"><div><b>{doc.name}</b><small>{doc.originalName}</small></div><span className={`document-verified-pill ${doc.isVerified ? "verified" : "pending"}`}>{doc.isVerified ? "Verificado" : "Pendente de conferência"}</span></div>
-            <div className="document-preview-frame">{isPdf
-              ? <iframe title={`Visualização de ${doc.name}`} src={`${doc.viewUrl}#toolbar=0&navpanes=0`} />
-              : <img src={doc.viewUrl} alt={`Documento ${doc.name}`} />}</div>
-            <button type="button" className={doc.isVerified ? "outline-button" : "primary-button"} onClick={() => void verifyDocument(doc.id, !doc.isVerified)}>
-              {doc.isVerified ? <><CheckCheck size={16}/> Desfazer conferência</> : <><BadgeCheck size={16}/> Marcar como verificado</>}
-            </button>
-          </article>;
-        })()}
-        {whatsappStatuses.includes(selected.status)
-          ? <div className="whatsapp-ready"><div><BadgeCheck size={18}/><span><b>Análise {selected.status === "REJECTED" ? "reprovada" : "concluída"}</b><small>Envio manual, um cliente por vez, pelo WhatsApp conectado neste aparelho{whatsAppSettings.phone ? ` (número da empresa: ${whatsAppSettings.phone})` : ""}.</small></span></div><button type="button" className="whatsapp-contact-button" onClick={() => openWhatsApp(selected)}><MessageCircle size={17}/> Abrir WhatsApp do cliente</button></div>
-          : <div className="verification-hint"><ShieldCheck size={17}/> O botão de WhatsApp é liberado quando a situação for Aprovada ou Reprovada.</div>}
-        <label className="field-label">Atualizar situação
-          <select value={selected.status} onChange={e => void changeStatus(selected.id, e.target.value as RequestStatus)}>{[...new Set([...selectableStatuses, selected.status])].map(st => <option key={st} value={st}>{statusLabels[st]}</option>)}</select>
-        </label>
-        {isBoss && <button type="button" className="danger-button full" disabled={deleting} onClick={() => void deleteRequests([selected.id])}><Trash2 size={15}/> Apagar este registro</button>}
-        <p className="secure-note">Os links dos documentos expiram após 3 minutos. O servidor valida novamente a permissão antes de emitir cada link.</p>
-      </section>
-    </div>}
+    {selected && (isMarried && !reviewOwner
+
+      /* Nível 1: escolha de quem terá os documentos abertos */
+      ? <div className="modal-backdrop" onClick={closeCurrentPanel}>
+        <section className="detail-modal" role="dialog" aria-modal="true" aria-labelledby="profile-picker-title" onClick={e => e.stopPropagation()}>
+          <div className="modal-head"><div><span className="eyebrow">DETALHES DA SOLICITAÇÃO</span><h2 id="profile-picker-title">Escolha o perfil</h2></div><button type="button" className="icon-button" aria-label="Fechar" onClick={closeCurrentPanel}><X/></button></div>
+          <p className="panel-sub">Selecione uma pessoa para ver os documentos enviados.</p>
+          <div className="profile-picker">
+            {([
+              { owner: "HOLDER" as const, name: selected.fullName, phone: selected.phone, tag: "Cliente", icon: <UserRound size={18}/> },
+              { owner: "SPOUSE" as const, name: selected.spouseName || "Cônjuge", phone: selected.spousePhone || "", tag: "Cônjuge", icon: <Users size={18}/> }
+            ]).map(person => {
+              const docs = selected.documents.filter(d => (d.owner ?? "HOLDER") === person.owner);
+              return <button type="button" key={person.owner} className="profile-card" onClick={() => { setReviewOwner(person.owner); setDocumentIndex(0); }}>
+                <span className="avatar">{person.name.slice(0, 1).toUpperCase()}</span>
+                <span className="profile-card-main">
+                  <b>{person.name}</b>
+                  <small>{person.phone || "Telefone não informado"}</small>
+                  <small>{docs.length} arquivo(s) · {docs.filter(d => d.isVerified).length} verificado(s)</small>
+                </span>
+                <span className="profile-card-tag">{person.icon}{person.tag}</span>
+                <ChevronRight size={18}/>
+              </button>;
+            })}
+          </div>
+          <div className="detail-meta"><span>Recebido: {new Date(selected.receivedAt).toLocaleString("pt-BR")}</span><span>Prazo: {new Date(selected.contactDueAt).toLocaleString("pt-BR")}</span></div>
+          <div className="request-choice-summary">
+            <div><small>Modalidade escolhida</small><b>{selected.acquisitionType === "FINANCING" ? "Casa financiada" : selected.acquisitionType === "CONSORTIUM" ? "Casa por consórcio" : "Não informada"}</b></div>
+            <div><small>Padrão da casa</small><b>{selected.houseStandard === "BASIC" ? "Básica" : selected.houseStandard === "STANDARD" ? "Padrão" : selected.houseStandard === "HIGH_STANDARD" ? "Alto padrão" : "Não informado"}</b></div>
+            <div><small>Estado civil</small><b>Casado(a)</b></div>
+          </div>
+          {renderRequestActions(selected)}
+        </section>
+      </div>
+
+      /* Nível 2: documentos de uma pessoa (ou da pessoa solteira, direto) */
+      : <div className="modal-backdrop" onClick={closeCurrentPanel}>
+        <section className="detail-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+          <div className="modal-head">
+            <div><span className="eyebrow">{isMarried ? "DOCUMENTOS ENVIADOS" : "DETALHES DA SOLICITAÇÃO"}</span><h2>{isMarried && activeOwner === "SPOUSE" ? (selected.spouseName || "Cônjuge") : selected.fullName}</h2></div>
+            <button type="button" className="icon-button" aria-label={isMarried ? "Voltar para a escolha do perfil" : "Fechar"} onClick={closeCurrentPanel}><X/></button>
+          </div>
+          <p>{isMarried && activeOwner === "SPOUSE" ? `${selected.spousePhone || "Telefone não informado"} · Cônjuge` : selected.phone}</p>
+          {!isMarried && <>
+            <div className="detail-meta"><span>Recebido: {new Date(selected.receivedAt).toLocaleString("pt-BR")}</span><span>Prazo: {new Date(selected.contactDueAt).toLocaleString("pt-BR")}</span></div>
+            <div className="request-choice-summary">
+              <div><small>Modalidade escolhida</small><b>{selected.acquisitionType === "FINANCING" ? "Casa financiada" : selected.acquisitionType === "CONSORTIUM" ? "Casa por consórcio" : "Não informada"}</b></div>
+              <div><small>Padrão da casa</small><b>{selected.houseStandard === "BASIC" ? "Básica" : selected.houseStandard === "STANDARD" ? "Padrão" : selected.houseStandard === "HIGH_STANDARD" ? "Alto padrão" : "Não informado"}</b></div>
+            </div>
+          </>}
+          {renderDocumentReview(isMarried ? selected.documents.filter(d => (d.owner ?? "HOLDER") === activeOwner) : selected.documents)}
+          {isMarried ? secureNote : renderRequestActions(selected)}
+        </section>
+      </div>
+    )}
   </main>;
 }
 

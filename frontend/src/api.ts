@@ -1,10 +1,18 @@
-const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:3333/api")
+const RAW_API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:3333")
   .trim()
   .replace(/\/+$/, "");
 
+// Aceita VITE_API_URL com ou sem o sufixo /api, sem duplicá-lo.
+const API_BASE = /\/api$/i.test(RAW_API_BASE) ? RAW_API_BASE : `${RAW_API_BASE}/api`;
+
 function buildUrl(path: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  return `${API_BASE}${normalizedPath}`;
+  const apiRelativePath = normalizedPath === "/api"
+    ? ""
+    : normalizedPath.startsWith("/api/")
+      ? normalizedPath.slice(4)
+      : normalizedPath;
+  return `${API_BASE}${apiRelativePath}`;
 }
 
 async function readResponse<T>(response: Response): Promise<T> {
@@ -26,11 +34,29 @@ async function readResponse<T>(response: Response): Promise<T> {
           ? "O servidor apresentou um erro. Tente novamente em instantes."
           : "Não foi possível concluir a operação.";
 
-    throw new Error(
+    const baseMessage =
       typeof data?.message === "string" && data.message.trim()
         ? data.message
-        : fallback
-    );
+        : fallback;
+
+    // O backend pode devolver erros de validação por campo. Exibi-los ajuda
+    // a identificar o dado rejeitado sem precisar interpretar apenas o status HTTP.
+    const fieldErrors = Array.isArray(data?.fieldErrors)
+      ? data.fieldErrors
+          .map((item: any) => {
+            const path = Array.isArray(item?.path)
+              ? item.path.filter(Boolean).join(".")
+              : typeof item?.path === "string"
+                ? item.path
+                : "";
+            const message = typeof item?.message === "string" ? item.message : "";
+            return message ? (path ? `${path}: ${message}` : message) : "";
+          })
+          .filter(Boolean)
+      : [];
+
+    const details = fieldErrors.length ? `\n${fieldErrors.join("\n")}` : "";
+    throw new Error(`${baseMessage}${details}`);
   }
 
   return data as T;
