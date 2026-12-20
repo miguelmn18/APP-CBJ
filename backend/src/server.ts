@@ -5,8 +5,7 @@ import morgan from "morgan";
 import rateLimit from "express-rate-limit";
 
 import { env } from "./lib/env.js";
-import { initDb, closeDb } from "./db.js";
-import { getDbPoolStats } from './db.js'; 
+import { initDb, closeDb, getDbPoolStats, query } from "./db.js";
 import { publicRouter } from "./routes/public.js";
 import { adminRouter } from "./routes/admin.js";
 
@@ -38,7 +37,10 @@ app.use(helmet());
 app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 app.use(express.json({ limit: "1mb" }));
-app.use(morgan("combined"));
+// Log compacto: evita custo e volume desnecessários do formato combined em carga alta.
+app.use(morgan(':method :url :status :response-time ms :res[content-length]', {
+  skip: req => (req.url || "").split("?")[0] === "/health" || (req.url || "").split("?")[0] === "/health/ready"
+}));
 
 const isAuthorizedLoadTest = (req: express.Request): boolean => {
   if (env.LOAD_TEST_MODE !== "true") return false;
@@ -88,6 +90,16 @@ const loginLimiter = rateLimit({
 
 app.get("/health", (_req, res) => res.status(200).json({ ok: true, service: "consorcio-app-api" }));
 
+// Readiness separado do health leve usado pelos testes de carga.
+app.get("/health/ready", async (_req, res) => {
+  try {
+    await query("SELECT 1");
+    res.status(200).json({ ok: true, database: "ready" });
+  } catch {
+    res.status(503).json({ ok: false, database: "unavailable" });
+  }
+});
+
 // Enquanto o modo de teste estiver ativo, bloqueia gravações públicas sem credencial temporária.
 app.use("/api/public", (req, res, next) => {
   if (env.LOAD_TEST_MODE === "true" && !["GET", "OPTIONS"].includes(req.method) && !isAuthorizedLoadTest(req)) {
@@ -134,6 +146,7 @@ async function start() {
     console.log("Rate limit geral: 600/15min; bypass apenas para teste autorizado em /api/public.");
     console.log(`Limite teste: ${env.LOAD_TEST_RATE_LIMIT}/15min por IP; modo=${env.LOAD_TEST_MODE}.`);
     console.log(`R2 HEAD concorrentes por réplica: ${env.R2_MAX_CONCURRENT}; fila máxima: ${env.R2_MAX_QUEUE}.`);
+    console.log(`Timeouts PostgreSQL: conexão=${env.DB_CONNECTION_TIMEOUT_MS}ms; statement=${env.DB_STATEMENT_TIMEOUT_MS}ms; query=${env.DB_QUERY_TIMEOUT_MS}ms.`);
     console.log(`Token de teste: ${env.LOAD_TEST_TOKEN ? "configurado" : "não configurado"}.`);
   });
 }

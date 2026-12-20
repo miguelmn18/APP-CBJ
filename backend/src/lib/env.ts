@@ -10,6 +10,11 @@ const schema = z.object({
   DATABASE_URL: z.string().trim().min(1),
   DATABASE_SSL: z.string().trim().default("false"),
   DB_POOL_MAX: z.coerce.number().int().min(2).max(30).default(12),
+  DB_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(30000),
+  DB_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
+  DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(20000),
+  DB_QUERY_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(25000),
+  DB_SLOW_QUERY_MS: z.coerce.number().int().min(100).max(30000).default(1000),
   JWT_SECRET: z.string().trim().min(32, "JWT_SECRET precisa ter pelo menos 32 caracteres"),
   JWT_EXPIRES_IN: z.string().trim().default("8h"),
   JWT_SESSION_HOURS: z.coerce.number().int().min(1).max(72).default(8),
@@ -22,8 +27,8 @@ const schema = z.object({
   LOAD_TEST_TOKEN: optionalTrimmed,
   LOAD_TEST_RATE_LIMIT: z.coerce.number().int().min(100).max(20000).default(12000),
   // Concorrência global por processo para verificações HEAD no R2.
-  R2_MAX_CONCURRENT: z.coerce.number().int().min(4).max(100).default(40),
-  R2_MAX_QUEUE: z.coerce.number().int().min(100).max(5000).default(5000),
+  R2_MAX_CONCURRENT: z.coerce.number().int().min(4).max(120).default(60),
+  R2_MAX_QUEUE: z.coerce.number().int().min(100).max(10000).default(5000),
 
   // Cloudflare R2 (compatível com a API S3).
   R2_ACCOUNT_ID: optionalTrimmed,

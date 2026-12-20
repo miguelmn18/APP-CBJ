@@ -18,10 +18,10 @@ export const pool = new Pool({
        process.env.DATABASE_SSL === "false" ? undefined :
        (process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : undefined),
   max: configuredPoolMax,
-  idleTimeoutMillis: 30_000,
-  connectionTimeoutMillis: 10_000,
-  statement_timeout: 20_000,
-  query_timeout: 25_000,
+  idleTimeoutMillis: Number(process.env.DB_POOL_IDLE_TIMEOUT_MS || 30_000),
+  connectionTimeoutMillis: Number(process.env.DB_CONNECTION_TIMEOUT_MS || 10_000),
+  statement_timeout: Number(process.env.DB_STATEMENT_TIMEOUT_MS || 20_000),
+  query_timeout: Number(process.env.DB_QUERY_TIMEOUT_MS || 25_000),
   keepAlive: true
 });
 
@@ -33,11 +33,25 @@ export function getDbPoolStats() {
     total: pool.totalCount,
     idle: pool.idleCount,
     waiting: pool.waitingCount,
+    active: Math.max(0, pool.totalCount - pool.idleCount),
     max: configuredPoolMax
   };
 }
 
-export const query = (text, params = []) => pool.query(text, params);
+// Registra apenas consultas lentas, sem imprimir parâmetros que possam conter dados pessoais.
+const SLOW_QUERY_MS = Number(process.env.DB_SLOW_QUERY_MS || 1000);
+export async function query(text, params = []) {
+  const startedAt = Date.now();
+  try {
+    return await pool.query(text, params);
+  } finally {
+    const durationMs = Date.now() - startedAt;
+    if (durationMs >= SLOW_QUERY_MS) {
+      const normalized = String(text).replace(/\s+/g, " ").trim().slice(0, 180);
+      console.warn(`[db] consulta lenta ${durationMs}ms: ${normalized}`);
+    }
+  }
+}
 
 export async function initDb() {
   const client = await pool.connect();
@@ -226,6 +240,7 @@ export async function initDb() {
         ON public_funnel_events("loadTestRunId") WHERE "loadTestRunId" IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_customer_requests_received ON customer_requests("receivedAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_customer_requests_status_received ON customer_requests(status, "receivedAt" DESC);
+      CREATE INDEX IF NOT EXISTS idx_customer_requests_received_status ON customer_requests("receivedAt" DESC, status) INCLUDE (phone, "fullName");
       CREATE INDEX IF NOT EXISTS idx_customer_documents_request ON customer_documents("requestId");
       CREATE INDEX IF NOT EXISTS idx_admin_audit_admin_created ON admin_audit_logs("adminId", "createdAt" DESC);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_phone_unique ON admins(phone) WHERE phone IS NOT NULL;
@@ -233,6 +248,7 @@ export async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_admin_phone_verifications_admin_created ON admin_phone_verifications("adminId", "createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_upload_sessions_expiry ON customer_upload_sessions("expiresAt");
       CREATE INDEX IF NOT EXISTS idx_public_funnel_created ON public_funnel_events("createdAt" DESC);
+      CREATE INDEX IF NOT EXISTS idx_public_funnel_created_event ON public_funnel_events("createdAt" DESC, event);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_cpf_unique ON admins(cpf) WHERE cpf IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs("createdAt" DESC);
       CREATE INDEX IF NOT EXISTS idx_admin_audit_action ON admin_audit_logs(action, "createdAt" DESC);

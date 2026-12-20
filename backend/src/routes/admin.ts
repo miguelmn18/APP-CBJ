@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
-import { query } from "../db.js";
+import { query, getDbPoolStats } from "../db.js";
 import { env } from "../lib/env.js";
 import { requireAdmin, requireBoss, type AdminRequest } from "../middleware/auth.js";
 import { getPrivateFileUrl, deletePrivateFile } from "../lib/storage.js";
@@ -215,20 +215,19 @@ adminRouter.patch("/me/password", async (req: AdminRequest, res, next) => {
 adminRouter.get("/dashboard", async (req: AdminRequest, res, next) => {
   try {
     const scope = isBoss(req) ? "" : `WHERE "receivedAt" >= NOW() - INTERVAL '168 hours'`;
+    // Uma única ida ao PostgreSQL para reduzir latência e ocupação do pool.
     const result = await query(`
       SELECT COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE status='RECEIVED')::int AS received,
         COUNT(*) FILTER (WHERE status='DOCUMENTS_PENDING')::int AS pending,
         COUNT(*) FILTER (WHERE status='IN_REVIEW')::int AS "inReview",
         COUNT(*) FILTER (WHERE status='CONTACTED')::int AS contacted,
-        COUNT(*) FILTER (WHERE status='COMPLETED')::int AS completed
+        COUNT(*) FILTER (WHERE status='COMPLETED')::int AS completed,
+        (SELECT COUNT(*)::int FROM customer_documents d
+          JOIN customer_requests r ON r.id=d."requestId"
+          ${isBoss(req) ? "" : `WHERE r."receivedAt" >= NOW() - INTERVAL '168 hours'`}) AS documents
       FROM customer_requests ${scope}`);
-    const docsScope = isBoss(req) ? "" : `WHERE r."receivedAt" >= NOW() - INTERVAL '168 hours'`;
-    const docs = await query(`
-      SELECT COUNT(d.id)::int AS documents
-      FROM customer_documents d JOIN customer_requests r ON r.id=d."requestId"
-      ${docsScope}`);
-    res.json({ ...result.rows[0], documents: docs.rows[0].documents, role: req.admin!.role,
+    res.json({ ...result.rows[0], role: req.admin!.role,
       scope: isBoss(req) ? "ALL" : "LAST_168_HOURS" });
   } catch (e) { next(e); }
 });
@@ -237,25 +236,26 @@ adminRouter.get("/dashboard", async (req: AdminRequest, res, next) => {
 // Métricas do funil público: acesso exclusivo ao usuário-chefe (BOSS).
 adminRouter.get("/analytics/funnel", requireBoss, async (_req, res, next) => {
   try {
-    const totals = await query(`
-      SELECT
-        COUNT(*) FILTER (WHERE event='ENTRY')::int AS entries,
-        COUNT(*) FILTER (WHERE event='DOCUMENTS_STARTED')::int AS "documentsStarted",
-        COUNT(*) FILTER (WHERE event='COMPLETED')::int AS completed
-      FROM public_funnel_events
-    `);
-
-    const daily = await query(`
-      SELECT
-        TO_CHAR(DATE_TRUNC('day',"createdAt"),'YYYY-MM-DD') AS day,
-        COUNT(*) FILTER (WHERE event='ENTRY')::int AS entries,
-        COUNT(*) FILTER (WHERE event='DOCUMENTS_STARTED')::int AS "documentsStarted",
-        COUNT(*) FILTER (WHERE event='COMPLETED')::int AS completed
-      FROM public_funnel_events
-      WHERE "createdAt" >= NOW() - INTERVAL '30 days'
-      GROUP BY DATE_TRUNC('day',"createdAt")
-      ORDER BY DATE_TRUNC('day',"createdAt") DESC
-    `);
+    const [totals, daily] = await Promise.all([
+      query(`
+        SELECT
+          COUNT(*) FILTER (WHERE event='ENTRY')::int AS entries,
+          COUNT(*) FILTER (WHERE event='DOCUMENTS_STARTED')::int AS "documentsStarted",
+          COUNT(*) FILTER (WHERE event='COMPLETED')::int AS completed
+        FROM public_funnel_events
+      `),
+      query(`
+        SELECT
+          TO_CHAR(DATE_TRUNC('day',"createdAt"),'YYYY-MM-DD') AS day,
+          COUNT(*) FILTER (WHERE event='ENTRY')::int AS entries,
+          COUNT(*) FILTER (WHERE event='DOCUMENTS_STARTED')::int AS "documentsStarted",
+          COUNT(*) FILTER (WHERE event='COMPLETED')::int AS completed
+        FROM public_funnel_events
+        WHERE "createdAt" >= NOW() - INTERVAL '30 days'
+        GROUP BY DATE_TRUNC('day',"createdAt")
+        ORDER BY DATE_TRUNC('day',"createdAt") DESC
+      `)
+    ]);
 
     res.json({ ...totals.rows[0], daily: daily.rows });
   } catch (e) {
@@ -545,22 +545,28 @@ adminRouter.post("/activity/navigation", async (req: AdminRequest, res, next) =>
 
 adminRouter.get("/monitoring/summary", requireBoss, async (_req, res, next) => {
   try {
-    const online = await query(`
-      SELECT DISTINCT ON (a.id) a.id,a.name,a.email,a.role,s."lastSeenAt",s."createdAt" AS "sessionStartedAt"
-      FROM admin_sessions s JOIN admins a ON a.id=s."adminId"
-      WHERE a.role='STAFF' AND a.active=TRUE AND s."revokedAt" IS NULL
-        AND s."expiresAt">NOW() AND s."lastSeenAt">NOW()-INTERVAL '2 minutes'
-      ORDER BY a.id,s."lastSeenAt" DESC
-    `);
-    const today = await query(`
-      SELECT COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE l.action='LOGIN')::int AS logins,
-        COUNT(*) FILTER (WHERE l.action='NAVIGATION')::int AS navigations,
-        COUNT(*) FILTER (WHERE l.action LIKE 'STATUS_%')::int AS "recordChanges"
-      FROM admin_audit_logs l JOIN admins a ON a.id=l."adminId"
-      WHERE a.role='STAFF' AND l."createdAt">=DATE_TRUNC('day',NOW())
-    `);
-    res.json({ online: online.rows, today: { ...today.rows[0], accountChanges: 0 } });
+    const [online, today] = await Promise.all([
+      query(`
+        SELECT DISTINCT ON (a.id) a.id,a.name,a.email,a.role,s."lastSeenAt",s."createdAt" AS "sessionStartedAt"
+        FROM admin_sessions s JOIN admins a ON a.id=s."adminId"
+        WHERE a.role='STAFF' AND a.active=TRUE AND s."revokedAt" IS NULL
+          AND s."expiresAt">NOW() AND s."lastSeenAt">NOW()-INTERVAL '2 minutes'
+        ORDER BY a.id,s."lastSeenAt" DESC
+      `),
+      query(`
+        SELECT COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE l.action='LOGIN')::int AS logins,
+          COUNT(*) FILTER (WHERE l.action='NAVIGATION')::int AS navigations,
+          COUNT(*) FILTER (WHERE l.action LIKE 'STATUS_%')::int AS "recordChanges"
+        FROM admin_audit_logs l JOIN admins a ON a.id=l."adminId"
+        WHERE a.role='STAFF' AND l."createdAt">=DATE_TRUNC('day',NOW())
+      `)
+    ]);
+    res.json({
+      online: online.rows,
+      today: { ...today.rows[0], accountChanges: 0 },
+      infrastructure: { databasePool: getDbPoolStats() }
+    });
   } catch (e) { next(e); }
 });
 
